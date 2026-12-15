@@ -42,6 +42,7 @@ type Props = {
   reservedEan?: string;
   identityEdited?: boolean;
   showQuantity?: boolean;
+  showMissingRequiredAttributes?: boolean;
   profile: OttoShippingProfileAccount;
   categoryId: string;
   categoryName: string;
@@ -86,7 +87,7 @@ function AttributeInput({ name, value, onChange, placeholder, allowedValues = []
 
 export { AttributeInput };
 
-export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "", identityEdited = false, showQuantity = true, profile, categoryId, categoryName, productAttributes, sourceProduct, onDraftChange }: Props) {
+export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "", identityEdited = false, showQuantity = true, showMissingRequiredAttributes = false, profile, categoryId, categoryName, productAttributes, sourceProduct, onDraftChange }: Props) {
   const t = useLabels();
   const lang = useLanguage();
   const [draft, setDraft] = useState<OttoCreateProductDraft>(initialDraft);
@@ -185,14 +186,31 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
     update("bulletPoints", next);
   };
   const bulletPoints = Array.from({ length: 5 }, (_, index) => draft.bulletPoints[index] ?? "");
-  const selectedAttributes = normalizeOttoProductAttributes(productAttributes)
+  const sourceAttributes = normalizeOttoProductAttributes(productAttributes);
+  const sourceAttributeIds = new Set(sourceAttributes.map((attribute) => attribute.id));
+  const emptyRequiredSourceAttributes = showMissingRequiredAttributes
+    ? Object.entries(initialDraft.attributeOverrides).flatMap(([id, value]) => {
+        const label = initialDraft.attributeNames[id] ?? "";
+        return !value.trim() && !sourceAttributeIds.has(id) && categoryAttributes.some((item) =>
+          item.relevance === "HIGH" && (item.id === id || item.name.trim().toLowerCase() === label.trim().toLowerCase()),
+        ) ? [{ id, label, values: [] }] : [];
+      })
+    : [];
+  const selectedAttributes = [...sourceAttributes, ...emptyRequiredSourceAttributes]
     .filter((attribute) => !draft.removedAttributeIds.includes(attribute.id))
     .map((attribute) => ({ ...attribute, value: draft.attributeOverrides[attribute.id] ?? attribute.values.join(", ") }));
   const selectedAttributeNames = new Set(selectedAttributes.map((attribute) => attribute.label.trim().toLocaleLowerCase()));
   const availableCategoryAttributes = categoryAttributes.filter((attribute) =>
     !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase()) && !(attribute.id in draft.additionalAttributes),
   );
-  const additionalAttributes = categoryAttributes.filter((attribute) => attribute.id in draft.additionalAttributes);
+  const additionalAttributes = categoryAttributes.filter((attribute) =>
+    attribute.id in draft.additionalAttributes
+    || (showMissingRequiredAttributes && attribute.relevance === "HIGH" && !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase())),
+  );
+  const missingAttributeMessage = (name: string, value: string, metadata?: OttoCategoryAttribute) =>
+    showMissingRequiredAttributes && metadata?.relevance === "HIGH" && !normalizeOttoAttributeValues(name, value, metadata.allowedValues).length
+      ? t.fieldRequired.replace("{field}", name)
+      : "";
   const shippingProfiles = getOttoShippingProfiles(profile);
   const shippingFeedback = useMarketplaceField("shippingProfileId");
   const selectedShippingProfile = shippingProfiles.find((shippingProfile) => shippingProfile.id === draft.shippingProfileId) ?? null;
@@ -276,6 +294,7 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
       </div>
       <MarketplaceFieldGroup name="description"><Field label={t.descriptionLabel}><Textarea value={draft.description} onChange={(event) => update("description", event.target.value)} className="min-h-40" /></Field></MarketplaceFieldGroup>
       {selectedAttributes.length > 0 || draft.category ? (
+        <MarketplaceFieldGroup name="attributes">
         <section className="flex flex-col gap-3" aria-label={t.ottoCategoryAttributes}>
           <OttoAiAttributes key={`${draftKey}:${categoryId}`} categoryId={categoryId} draftKey={draftKey} draft={draft} sourceProduct={sourceProduct} productAttributes={productAttributes} onChange={(next) => {
             dirtyDraftKeyRef.current = draftKey;
@@ -302,22 +321,29 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
           </div>
           {selectedAttributes.length > 0 ? (
             <dl className="grid gap-3">
-            {selectedAttributes.map((attribute) => (
+            {selectedAttributes.map((attribute) => {
+              const metadata = categoryAttributes.find((item) => item.id === attribute.id || item.name.trim().toLowerCase() === attribute.label.trim().toLowerCase());
+              const message = missingAttributeMessage(attribute.label, attribute.value, metadata);
+              return (
               <div key={attribute.id} className="flex min-w-0 flex-col gap-1">
-                <dt className="text-xs font-medium text-muted-foreground">{attribute.label}{categoryAttributes.some((item) => item.relevance === "HIGH" && (item.id === attribute.id || item.name.trim().toLocaleLowerCase() === attribute.label.trim().toLocaleLowerCase())) ? <span className="text-destructive"> *</span> : null}</dt>
+                <dt className="text-xs font-medium text-muted-foreground">{attribute.label}{metadata?.relevance === "HIGH" ? <span className="text-destructive"> *</span> : null}</dt>
                 <dd className="flex min-w-0 gap-2">
-                  <AttributeInput name={attribute.label} value={attribute.value} allowedValues={categoryAttributes.find((item) => item.id === attribute.id || item.name.trim().toLowerCase() === attribute.label.trim().toLowerCase())?.allowedValues} onChange={(value) => updateProductAttribute(attribute, value)} />
+                  <AttributeInput name={attribute.label} value={attribute.value} allowedValues={metadata?.allowedValues} onChange={(value) => updateProductAttribute(attribute, value)} />
                   <Button type="button" variant="ghost" size="icon" aria-label={t.ottoRemoveAttribute.replace("{name}", attribute.label)} onClick={() => removeProductAttribute(attribute.id)}>
                     <Trash2 />
                   </Button>
                 </dd>
+                {message ? <dd className="text-xs text-destructive">{message}</dd> : null}
               </div>
-            ))}
+              );
+            })}
             </dl>
           ) : null}
           {additionalAttributes.length > 0 ? (
             <div className="grid gap-3">
-              {additionalAttributes.map((attribute) => (
+              {additionalAttributes.map((attribute) => {
+                const message = missingAttributeMessage(attribute.name, draft.additionalAttributes[attribute.id] ?? "", attribute);
+                return (
                 <Field key={attribute.id} label={attribute.relevance === "HIGH" ? `${attribute.name} *` : attribute.name}>
                   <div className="flex min-w-0 gap-2">
                     <AttributeInput
@@ -331,11 +357,14 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
                       <Trash2 />
                     </Button>
                   </div>
+                  {message ? <span className="text-xs text-destructive">{message}</span> : null}
                 </Field>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </section>
+        </MarketplaceFieldGroup>
       ) : null}
 
 

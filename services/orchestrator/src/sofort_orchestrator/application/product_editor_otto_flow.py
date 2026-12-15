@@ -242,11 +242,20 @@ def _prepare_otto_payload(draft: dict) -> dict:
     payload = filtered_payload(Marketplace.OTTO, draft)
     product_description = payload.get("productDescription")
     if isinstance(product_description, dict):
-        payload["productDescription"] = {
+        description = {
             key: value
             for key, value in product_description.items()
             if key not in {"categoryId", "category_id"}
         }
+        attributes = description.get("attributes")
+        if isinstance(attributes, list):
+            description["attributes"] = [
+                attribute for attribute in attributes
+                if not isinstance(attribute, dict)
+                or not isinstance(attribute.get("values"), list)
+                or any(value is not None and str(value).strip() for value in attribute["values"])
+            ]
+        payload["productDescription"] = description
     return {key: value for key, value in payload.items() if key not in optional_fields or value not in (None, "")}
 
 
