@@ -101,7 +101,7 @@ function toEditorAttributes(source: Array<Record<string, unknown>>, draft: OttoC
     .map((attribute, index) => ({ attribute, id: attributeId(attribute, index) }))
     .filter(({ id }) => !draft.removedAttributeIds.includes(id))
     .map(({ attribute, id }) => {
-      const override = draft.attributeOverrides[id];
+      const override = draft.additionalAttributes[id] ?? draft.attributeOverrides[id];
       const name = textValue(attribute.name ?? attribute.label ?? attribute.attributeKey);
       return override === undefined ? attribute : { ...attribute, values: normalizeOttoAttributeValues(name, attributeValues(override)) };
     });
@@ -188,6 +188,7 @@ export function ProductEditorOttoPanel(props: Props) {
               sourceProduct={props.draft as unknown as Record<string, unknown>}
               draftKey={`${props.draft.target_id}:${props.draft.profile}:${props.draft.ean}`}
               showQuantity={false}
+              showMissingRequiredAttributes
               profile={props.draft.profile}
               categoryId={selectedCategoryId}
               categoryName={textValue(description.category)}

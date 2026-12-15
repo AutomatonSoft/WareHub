@@ -46,6 +46,8 @@ const copy = {
 
 export function marketplaceFieldKey(path) {
   const parts = String(path ?? "").replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
+  if (parts.includes("productDescription") && parts.includes("attributes")) return "attributes";
+  if (parts.length === 1 && parts[0] === "attributes") return "attributes";
   if ((parts.at(-1) === "amount" && parts.includes("standardPrice")) || (parts.length === 1 && parts[0] === "pricing")) return "price";
   const aspectIndex = parts.findIndex((part) => ["aspects", "category_aspects"].includes(part));
   if (aspectIndex >= 0) return ["aspects", ...parts.slice(aspectIndex + 1).filter((part) => !/^\d+$/.test(part))].join(".");
@@ -62,6 +64,7 @@ export function marketplaceFieldLabel(field, language = "en") {
     de: { title: "Titel", price: "Preis", quantity: "Menge", delivery: "Lieferzeit", category: "Kategorie", description: "Beschreibung", images: "Bilder", height: "Höhe", width: "Breite", length: "Länge", depth: "Tiefe", size: "Größe", color: "Farbe", material: "Material", shipping_profile: "Versandprofil", fulfillment_policy_id: "Versandbedingungen", payment_policy_id: "Zahlungsbedingungen", return_policy_id: "Rücknahmebedingungen", package: "Verpackung", regulatory: "Produktsicherheit", aspects: "Kategorie-Merkmale" },
   };
   if (field.startsWith("aspects.")) return field.slice("aspects.".length);
+  if (field === "attributes") return labels[language]?.aspects ?? "Attributes";
   if (field === "ean") return "EAN";
   if (field === "sku") return "SKU / Artikel-Nr.";
   return labels[language]?.[field] ?? field.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());

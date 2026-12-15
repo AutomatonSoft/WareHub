@@ -929,6 +929,11 @@ def test_product_editor_otto_apply_normalizes_source_payload_for_upsert(tmp_path
                 "category": "Desk",
                 "productLine": "x" * 60,
                 "description": "Original",
+                "attributes": [
+                    {"name": "Serie", "values": []},
+                    {"name": "Set-Info", "values": ["  ", None]},
+                    {"name": "Breite", "values": ["90"], "unit": "cm"},
+                ],
             },
         }
     )
@@ -957,6 +962,7 @@ def test_product_editor_otto_apply_normalizes_source_payload_for_upsert(tmp_path
     override = command.channels[0].overrides
     assert "maxOrderQuantity" not in override
     assert override["productDescription"]["productLine"] == "x" * 60
+    assert override["productDescription"]["attributes"] == [{"name": "Breite", "values": ["90"], "unit": "cm"}]
     assert override["mediaAssets"] == [{
         "type": "IMAGE",
         "location": "https://i.otto.de/i/otto/main-image.jpg",
