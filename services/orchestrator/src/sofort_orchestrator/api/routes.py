@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 from collections import deque
+from hmac import compare_digest
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -36,7 +37,7 @@ from ..domain.models import (
     ReconciliationRequest,
     ReconciliationResponse,
 )
-from ..domain.temuflow import ContractModel, TemuflowDraft, valid_gtin
+from ..domain.temuflow import ContractModel, TemuflowDraft, product_identity, valid_gtin
 from ..infra.idempotency import SqliteIdempotencyStore
 from ..infra.job_store import SqliteJobStore
 from ..infra.metrics import InMemoryMetrics
@@ -91,6 +92,10 @@ class TemuflowJobInput(ContractModel):
     submission_id: uuid.UUID
     ean: str = Field(default="", max_length=14)
     draft: TemuflowDraft
+
+
+class TemuflowStockChange(ContractModel):
+    event_id: uuid.UUID
 
 
 def _require_temuflow(request: Request):
@@ -168,6 +173,40 @@ def create_temuflow_job(
             raise HTTPException(409, detail="TEMUFLOW_SUBMISSION_ID_REUSED")
         return {"job_id": job_id, "request_id": existing.request_id, "status": existing.status}
     return {"job_id": job_id, "request_id": request_id, "status": JobStatus.QUEUED}
+
+
+@router.post("/api/v1/orchestrator/temuflow/{kid_id}/stock-change", status_code=202, include_in_schema=False)
+def queue_temuflow_stock_change(
+    body: TemuflowStockChange, kid_id: int = Path(gt=0),
+    token: str = Header(default="", alias="X-WareHub-Service-Token"),
+    job_store: SqliteJobStore = Depends(get_job_store),
+):
+    expected_token = settings.service_auth_token
+    if not expected_token or not compare_digest(token.encode(), expected_token.encode()):
+        raise HTTPException(401, detail="Authentication required")
+    service = get_service().temuflow
+    if service is None or not settings.enable_job_worker:
+        raise HTTPException(503, detail="TEMUFLOW_WORKER_DISABLED")
+    if not job_store.has_temuflow_create_job(kid_id=kid_id, product_id=product_identity(service.namespace, kid_id)):
+        return {"status": "skipped", "reason": "NO_TEMUFLOW_CREATE_JOB"}
+
+    job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"temuflow-stock:{service.namespace}:{kid_id}:{body.event_id}"))
+    if job_store.get_job(job_id=job_id) is None:
+        if not _try_consume_job_intake_slots([JobPriority.BACKGROUND]):
+            raise HTTPException(429, detail="TEMUFLOW_QUEUE_RATE_LIMITED")
+        command = OrchestrateRequest(
+            operation=Operation.UPDATE, payload=CanonicalPayload(), channels=[ChannelTarget(marketplace=Marketplace.TEMU)],
+            kid_id=kid_id, actor_login="system:temuflow-stock", temuflow=TemuflowDraft(operation="set_stock"),
+        )
+        try:
+            job_store.create_job(
+                job_id=job_id, request_id=str(body.event_id), ean=f"kid:{kid_id}",
+                command=command, priority=JobPriority.BACKGROUND,
+            )
+        except sqlite3.IntegrityError:
+            if job_store.get_job(job_id=job_id) is None:
+                raise
+    return {"job_id": job_id, "status": job_store.get_job(job_id=job_id).status}
 
 
 @router.get("/api/v1/healthz")

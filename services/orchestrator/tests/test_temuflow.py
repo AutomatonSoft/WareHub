@@ -39,7 +39,7 @@ def test_payload_does_not_invent_price_availability_or_brand_and_preserves_stock
         source_price={"amount_minor": 259999, "vat_rate_bps": 1900},
         fulfillment={"handling_days": 5, "transit_min_days": 2, "transit_max_days": 4, "day_type": "business"},
     )
-    request = operation_payload(draft, product_id=PRODUCT_ID, revision=1, ean=EAN, availability=None)
+    request = operation_payload(draft, product_id=PRODUCT_ID, revision=1, ean=EAN, availability=100)
     product = request["product"]
     assert product["product_id"] == PRODUCT_ID
     assert product["description"] == {"format": "text", "value": "Plain text"}
@@ -48,12 +48,31 @@ def test_payload_does_not_invent_price_availability_or_brand_and_preserves_stock
     assert "brand" not in product and "manufacturer" not in product
     assert product["variants"][0] == {
         "variant_id": f"{PRODUCT_ID}:v1", "seller_sku": f"{PRODUCT_ID}:v1", "ean": EAN,
-        "available_quantity": None,
+        "available_quantity": 100,
         "source_price": {"amount_minor": 259999, "vat_rate_bps": 1900, "currency": "EUR", "type": "retail", "tax_basis": "gross"},
     }
-    for count in (250, 0, None):
+    for count in (0, 5, 20, 100, 10_000_000):
         stock = operation_payload(TemuflowDraft(operation="set_stock"), product_id=PRODUCT_ID, revision=2, ean="", availability=count)
         assert stock["available_quantity"] == count
+
+
+@pytest.mark.parametrize("value", [None, -1, 10_000_001, "5", 5.0, False])
+@pytest.mark.parametrize("operation", ["create", "set_stock"])
+def test_invalid_stock_is_rejected_before_any_temuflow_request(monkeypatch, value, operation):
+    http = HttpClient(1, 0)
+    service = TemuflowService(
+        client=TemuflowClient(http, origin="http://127.0.0.1:8091", api_key="mock-key", timeout=1),
+        http=http, database_url="http://inventory.test", database_token="mock-inventory", namespace="wh-mock",
+    )
+    monkeypatch.setattr(service, "inventory", lambda kid_id: {"available_quantity": value})
+    monkeypatch.setattr(http, "request", lambda *args, **kwargs: pytest.fail("No upstream request allowed"))
+    draft = TemuflowDraft(operation="create", title="Test") if operation == "create" else TemuflowDraft(operation="set_stock")
+    with pytest.raises(TemuflowError) as result:
+        service.execute(kid_id=900001, ean=EAN, draft=draft, job_id="test-job")
+    assert result.value.status == 422
+    assert result.value.code == "VALIDATION_FAILED"
+    field = "product.variants[0].available_quantity" if operation == "create" else "available_quantity"
+    assert result.value.fields == [{"field": field, "code": "REQUIRED" if value is None else "INVALID_QUANTITY"}]
 
 
 @pytest.mark.parametrize(("publication", "expected"), [
@@ -76,13 +95,14 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
     writes = []
     product = None
     drop_response = True
+    quantity = 5
 
     def send(request: httpx.Request):
         nonlocal product, drop_response
         if request.url.host == "inventory.test":
             assert request.method == "GET"
             return httpx.Response(200, json={
-                "kid_id": 900001, "eans": [EAN], "recorded_quantity": 1, "available_quantity": None,
+                "kid_id": 900001, "eans": [EAN], "recorded_quantity": quantity, "available_quantity": quantity,
             })
         assert request.url.host == "127.0.0.1"
         assert request.headers["Authorization"] == "Bearer mock-key"
@@ -122,7 +142,12 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
         monkeypatch.setattr(Deps, "service", service)
         monkeypatch.setattr(Deps, "job_store", store)
         monkeypatch.setattr(settings, "enable_job_worker", True)
+        monkeypatch.setattr(settings, "service_auth_token", "mock-inventory")
         api = TestClient(app)
+        stock_headers = {"X-WareHub-Service-Token": "mock-inventory"}
+        stock_event = {"event_id": str(uuid4())}
+        assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=ACTOR).status_code == 401
+        assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers).json()["status"] == "skipped"
         assert api.get(ROUTE).status_code == 401
         assert api.get(ROUTE, headers=ACTOR).json()["publication"]["state"] == "not_submitted"
         assert api.get("/api/v1/orchestrator/temuflow/categories", headers=ACTOR).json()["tree"] == "UNAVAILABLE"
@@ -158,7 +183,19 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
 
         assert [item["revision"] for item in writes] == [1, 2, 3, 4]
         assert writes[1]["changes"] == {"description": None}
-        assert writes[3]["available_quantity"] is None
+        assert writes[0]["product"]["variants"][0]["available_quantity"] == 5
+        assert writes[3]["available_quantity"] == 5
+        queued = api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers)
+        assert queued.status_code == 202, queued.text
+        job_id = queued.json()["job_id"]
+        assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers).json()["job_id"] == job_id
+        quantity = 0
+        asyncio.run(process(job_id))
+        assert writes[-1] == {"operation": "set_stock", "revision": 5, "variant_id": f"{PRODUCT_ID}:v1", "available_quantity": 0}
+        assert store.get_job(job_id=job_id).result.results[0].data["publication_state"] == "accepted_not_published"
+        monkeypatch.setattr(service, "temuflow", None)
+        assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers).status_code == 503
+        monkeypatch.setattr(service, "temuflow", temuflow)
         for operation in ("unpublish", "reactivate", "delete"):
             assert api.post(f"{ROUTE}/jobs", json={"submission_id": str(uuid4()), "draft": {"operation": operation}}, headers=ACTOR).status_code == 422
         assert api.get(ROUTE, headers=ACTOR).json()["publication"]["state"] == "not_prepared"

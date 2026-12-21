@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 
 TemuflowOperation = Literal["create", "update", "set_source_price", "set_stock"]
+MAX_AVAILABLE_QUANTITY = 10_000_000
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Days = Annotated[int, Field(strict=True, ge=0, le=365)]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
@@ -112,6 +113,10 @@ def product_identity(namespace: str, kid_id: int) -> str:
     return f"{namespace}:kid:{kid_id}"
 
 
+def valid_available_quantity(value: object) -> bool:
+    return type(value) is int and 0 <= value <= MAX_AVAILABLE_QUANTITY
+
+
 def product_fields(draft: TemuflowDraft, *, explicit: bool) -> dict:
     fields = draft.model_dump(
         include={"title", "description", "category_id", "attributes", "images", "fulfillment"},
@@ -129,6 +134,8 @@ def product_fields(draft: TemuflowDraft, *, explicit: bool) -> dict:
 
 
 def operation_payload(draft: TemuflowDraft, *, product_id: str, revision: int, ean: str, availability: int | None) -> dict:
+    if draft.operation in {"create", "set_stock"} and not valid_available_quantity(availability):
+        raise ValueError("available_quantity must be an integer between 0 and 10000000")
     envelope = {"operation": draft.operation, "revision": revision}
     variant_id = f"{product_id}:v1"
     if draft.operation == "create":

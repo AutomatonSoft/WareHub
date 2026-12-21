@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from uuid import uuid4
 
-from ..domain.temuflow import TemuflowDraft, operation_payload, product_identity, publication_status, valid_gtin
+from ..domain.temuflow import TemuflowDraft, operation_payload, product_identity, publication_status, valid_available_quantity, valid_gtin
 from ..infra.http_client import HttpClient, RetryExhaustedError
 from ..infra.temuflow_client import TemuflowClient, TemuflowError
 
@@ -40,8 +40,10 @@ class TemuflowService:
         product_id = product_identity(self.namespace, kid_id)
         inventory = self.inventory(kid_id)
         availability = inventory.get("available_quantity")
-        if availability is not None and (type(availability) is not int or not 0 <= availability <= 10_000_000):
-            raise TemuflowError(502, "WAREHUB_INVENTORY_INVALID")
+        if draft.operation in {"create", "set_stock"} and not valid_available_quantity(availability):
+            field = "product.variants[0].available_quantity" if draft.operation == "create" else "available_quantity"
+            code = "REQUIRED" if availability is None else "INVALID_QUANTITY"
+            raise TemuflowError(422, "VALIDATION_FAILED", [{"field": field, "code": code}])
         if draft.operation == "create":
             if not valid_gtin(ean) or not any(
                 valid_gtin(candidate) and candidate.zfill(14) == ean.zfill(14)

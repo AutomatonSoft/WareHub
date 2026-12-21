@@ -361,6 +361,27 @@ class SqliteJobStore:
             return None
         return OrchestrateRequest(**json.loads(row[0]))
 
+    def has_temuflow_create_job(self, *, kid_id: int, product_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                """
+                SELECT 1 FROM orchestrator_jobs
+                WHERE operation = 'publish'
+                AND json_extract(command_json, '$.kid_id') = ?
+                AND json_extract(command_json, '$.temuflow.operation') = 'create'
+                AND json_extract(command_json, '$.channels[0].marketplace') = 'temu'
+                AND (
+                    status IN ('queued', 'running')
+                    OR (
+                        status = 'completed'
+                        AND json_extract(result_json, '$.results[0].data.external_product_id') = ?
+                        AND json_extract(result_json, '$.results[0].data.publication_state') = 'accepted_not_published'
+                    )
+                ) LIMIT 1
+                """,
+                (kid_id, product_id),
+            ).fetchone() is not None
+
     def claim_next_queued_job(self) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
