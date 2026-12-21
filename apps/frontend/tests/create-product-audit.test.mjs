@@ -48,6 +48,19 @@ test("publication without a verified actor is not queued anonymously", async () 
   assert.equal(calls, 0);
 });
 
+test("TEMUFLOW requires a verified actor for queue submission and status polling", async () => {
+  const proxy = loadProxy(async () => { throw new Error("Anonymous requests must not reach the upstream"); });
+  const headers = new Headers({ "x-warehub-actor-login": "forged" });
+  const nextUrl = { search: "" };
+  const read = await proxy.GET({ method: "GET", headers, nextUrl }, { params: Promise.resolve({ path: ["temuflow", "42"] }) });
+  const write = await proxy.POST(
+    { method: "POST", headers, nextUrl, arrayBuffer: async () => new ArrayBuffer(0) },
+    { params: Promise.resolve({ path: ["temuflow", "42", "jobs"] }) },
+  );
+  assert.equal(read.status, 401);
+  assert.equal(write.status, 401);
+});
+
 test("history labels a submission without claiming the listing is live and displays its EAN", () => {
   const source = readFileSync(new URL("../components/dashboard/inventory-change-history.tsx", import.meta.url), "utf8");
   const tree = ts.createSourceFile("history.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

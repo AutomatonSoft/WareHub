@@ -18,6 +18,7 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from database.views_archive import KidArchiveAPIView
+from database.temuflow_views import TemuflowInventoryAPIView
 from database.publication_state_views import PublicationStatesAPIView
 from django.urls import path
 from rest_framework.permissions import AllowAny
@@ -198,6 +199,7 @@ api_v1_patterns = [
     path("api/v1/kids/archive/", KidArchiveAPIView.as_view(), name="kid-archive-v1"),
     path("api/v1/kids/<int:pk>/marketplace-status/", KidMarketplaceStatusUpdateAPIView.as_view(), name="kid-marketplace-status-v1"),
     path("api/v1/kids/<int:pk>/detail-view/", KidDetailViewAPIView.as_view(), name="kid-detail-view-v1"),
+    path("api/v1/kids/<int:pk>/temuflow-inventory/", TemuflowInventoryAPIView.as_view(), name="kid-temuflow-inventory-v1"),
     path("api/v1/kids/<int:pk>/composite-update/", KidCompositeUpdateAPIView.as_view(), name="kid-composite-update-v1"),
     path("api/v1/kids/mark-out-of-stock/", KidMarkOutOfStockAPIView.as_view(), name="kid-mark-out-of-stock-v1"),
     path("api/v1/kids/bulk-update/", KidsBulkUpdateAPIView.as_view(), name="kids-bulk-update-v1"),

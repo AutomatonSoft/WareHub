@@ -25,6 +25,7 @@ from .application.otto_category_scheduler import run_otto_category_scheduler
 from .application.otto_publication_scheduler import run_otto_publication_scheduler
 from .application.kaufland_publication_scheduler import run_kaufland_publication_scheduler
 from .application.orchestrator_service import OrchestratorService
+from .application.temuflow_service import TemuflowService
 from .domain.models import ErrorContract
 from .infra.channel_limiter import InMemoryChannelLimiter
 from .infra.circuit_breaker import InMemoryCircuitBreaker
@@ -41,6 +42,7 @@ from .infra.product_editor_gateway import ProductEditorGateway
 from .infra.product_editor_store import SqliteProductEditorStore
 from .openapi_schema import install_custom_openapi
 from .infra.settings import settings
+from .infra.temuflow_client import TemuflowClient
 from .observability import capture_exception, configure_observability, reset_request_id, set_request_id
 
 logger = logging.getLogger("sofort_orchestrator")
@@ -93,12 +95,23 @@ def _build_service() -> OrchestratorService:
         http_client=http_client,
         service_auth_token=settings.service_auth_token,
     )
+    temuflow = None
+    if settings.temuflow_mock_enabled:
+        temuflow = TemuflowService(
+            client=TemuflowClient(
+                http_client, origin=settings.temuflow_mock_origin,
+                api_key=settings.temuflow_mock_key, timeout=settings.temuflow_timeout,
+            ),
+            http=http_client, database_url=settings.base_url,
+            database_token=settings.service_auth_token, namespace=settings.temuflow_namespace,
+        )
     return OrchestratorService(
         adapters=adapters,
         circuit_breaker=circuit_breaker,
         channel_limiter=channel_limiter,
         ean_pool_gateway=ean_pool_gateway,
         marketplace_ean_mapping_gateway=marketplace_ean_mapping_gateway,
+        temuflow=temuflow,
     )
 
 

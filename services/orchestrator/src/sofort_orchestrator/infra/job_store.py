@@ -129,6 +129,9 @@ class SqliteJobStore:
         priority: JobPriority = JobPriority.NORMAL,
     ) -> None:
         now = _now_ms()
+        command_data = command.model_dump(exclude={"temuflow"})
+        if command.temuflow is not None:
+            command_data["temuflow"] = command.temuflow.model_dump(exclude_unset=True)
         with self._connect() as conn:
             if command.review_origin is not None:
                 from .product_review_store import ProductReviewStore
@@ -148,7 +151,7 @@ class SqliteJobStore:
                     request_id,
                     ean,
                     command.operation.value,
-                    json.dumps(command.model_dump(), ensure_ascii=False),
+                    json.dumps(command_data, ensure_ascii=False),
                     JobStatus.QUEUED.value,
                     priority.value,
                     now,

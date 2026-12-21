@@ -28,6 +28,7 @@ function isMarketplaceToggleCreation(pathPart: string, method: string): boolean 
 }
 
 function requiresVerifiedActor(pathPart: string, method: string): boolean {
+  if (/^temuflow(?:\/|$)/.test(normalizeOrchestratorPath(pathPart))) return true;
   if (method === "GET" && /^reviews(?:\/|$)/.test(normalizeOrchestratorPath(pathPart))) return true;
   return method === "POST" && (
     isMarketplaceToggleCreation(pathPart, method)
