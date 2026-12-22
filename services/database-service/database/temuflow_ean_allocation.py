@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.db.models.functions import Trim
 from django.utils import timezone
 
-from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, observe_ean_availability, serialize_ean_ownership
 from catalog_core.models import ImportedProduct
 from hood_service.models import HoodApiResponseJV, HoodApiResponseXL, HoodProductSnapshot
 from kaufland.models import KauflandPublication, Product as KauflandCatalogProduct
@@ -49,50 +49,75 @@ def _has_catalog_or_usage_alias(value):
     return EbayListing.objects.annotate(source_barcode=Trim("source_ean")).filter(listing_match).exists()
 
 
-@transaction.atomic
-def allocate_warehub_temu_gtin(*, kid_id, source_ean):
-    """One atomic reservation and stable replay; no publish status mutation."""
+def _approved_pilot(kid_id, source_ean):
     if (os.getenv("APP_ENV") != "stage" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1"
             or os.getenv("WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED") != "1"):
         raise ValueError("TEMU EAN allocation is disabled")
     pilot = parse_stage_barcode_pilot(os.environ)
     if type(kid_id) is not int or kid_id != pilot.kid_id or source_ean != pilot.source_ean:
         raise ValueError("Exact approved KID and source EAN are required")
-    bounded_stage_lock_wait()
-    kid = Kid.objects.select_for_update().filter(pk=kid_id, account="JV", archived=False).first()
-    row = Ean.objects.select_for_update().filter(kid_id=kid_id).first() if kid else None
+    return pilot
+
+
+def _allocation_inputs(pilot, *, lock_rows):
+    def query(model):
+        return model.objects.select_for_update() if lock_rows else model.objects
+
+    kid_id = pilot.kid_id
+    kid = query(Kid).filter(pk=kid_id, account="JV", archived=False).first()
+    row = query(Ean).filter(kid_id=kid_id).first() if kid else None
     if row is None or normalized_ean(row.main_ean_jv) != pilot.source_ean:
         raise ValueError("Exact owned JV source EAN not found")
-    attrs = ProductAttributes.objects.select_for_update().filter(kid_id=kid_id).first()
+    attrs = query(ProductAttributes).filter(kid_id=kid_id).first()
     if attrs is None or type(attrs.quantity) is not int or not 0 < attrs.quantity <= 10_000_000:
         raise ValueError("Authoritative available stock is not confirmed")
-
-    reservation = f"warehub:temu_jv:kid:{kid_id}"
-    proof = TemuEanAllocation.objects.select_for_update().filter(kid_id=kid_id).first()
-    pool = EANPool.objects.select_for_update().filter(pk=pilot.pool_id, ean=pilot.target_ean).first()
+    proof = query(TemuEanAllocation).filter(kid_id=kid_id).first()
+    pool = query(EANPool).filter(pk=pilot.pool_id, ean=pilot.target_ean).first()
     if pool is None or not _target_is_distinct(row, canonical_gtin(pilot.target_ean)):
         raise ValueError("Exact approved distinct pool entry is not available")
-
     if proof is None and (pool.status != "free" or pool.reserved_by or str(row.temu or "").strip()
-                          or EanStatus.objects.select_for_update().filter(ean_id=kid_id, temu=True).exists()):
+                          or query(EanStatus).filter(ean_id=kid_id, temu=True).exists()):
         raise ValueError("Existing TEMU identity requires independent reconciliation")
+    return row, attrs, proof, pool
 
+
+def _validate_allocation(pilot, row, proof, pool, *, check):
+    kid_id = pilot.kid_id
+    check(pilot.source_ean, kid_id=kid_id)
+    check(pilot.target_ean, kid_id=kid_id if proof else None)
+    aliases_in_use = (EANPool.objects.annotate(bare_ean=Trim("ean"))
+                      .filter(bare_ean__in=gtin_aliases(pilot.target_ean))
+                      .exclude(pk=pool.pk).exclude(status="free").exists())
+    if aliases_in_use or _has_catalog_or_usage_alias(pilot.target_ean):
+        raise ValueError("Approved TEMU identity is not clear of legacy aliases")
+    if proof is not None and (proof.pool_id != pilot.pool_id or proof.source_ean != pilot.source_ean
+            or proof.temu_ean != pilot.target_ean or normalized_ean(row.temu) != pilot.target_ean
+            or pool.reserved_by != f"warehub:temu_jv:kid:{kid_id}" or pool.status not in ("reserved", "used")):
+        raise ValueError("Existing TEMU allocation no longer matches the exact approved pool row")
+
+
+def observe_pinned_allocation_eligibility(*, kid_id, source_ean):
+    """Check a free pinned row or an exact existing proof; no row/advisory lock or write."""
+    pilot = _approved_pilot(kid_id, source_ean)
+    row, _, proof, pool = _allocation_inputs(pilot, lock_rows=False)
+    def check(value, *, kid_id):
+        observe_ean_availability(value, kid_id=kid_id, all_gtin_aliases=True)
+    _validate_allocation(pilot, row, proof, pool, check=check)
+    return True
+
+
+@transaction.atomic
+def allocate_warehub_temu_gtin(*, kid_id, source_ean):
+    """One atomic reservation and stable replay; no publish status mutation."""
+    pilot = _approved_pilot(kid_id, source_ean)
+    bounded_stage_lock_wait()
+    row, _, proof, pool = _allocation_inputs(pilot, lock_rows=True)
     with serialize_ean_ownership([pilot.source_ean, pilot.target_ean]):
-        _assert_pool_ownership(pilot.source_ean, kid_id=kid_id)
-        _assert_pool_ownership(pilot.target_ean, kid_id=kid_id if proof else None)
-        aliases_in_use = (EANPool.objects.annotate(bare_ean=Trim("ean"))
-                          .filter(bare_ean__in=gtin_aliases(pilot.target_ean))
-                          .exclude(pk=pool.pk).exclude(status="free").exists())
-        if aliases_in_use or _has_catalog_or_usage_alias(pilot.target_ean):
-            raise ValueError("Approved TEMU identity is not clear of legacy aliases")
+        _validate_allocation(pilot, row, proof, pool, check=_assert_pool_ownership)
         if proof is not None:
-            if (proof.pool_id != pilot.pool_id or proof.source_ean != pilot.source_ean
-                    or proof.temu_ean != pilot.target_ean or normalized_ean(row.temu) != pilot.target_ean
-                    or pool.reserved_by != reservation or pool.status not in ("reserved", "used")):
-                raise ValueError("Existing TEMU allocation no longer matches the exact approved pool row")
             return proof
-        pool.status, pool.reserved_by, pool.reserved_at = "reserved", reservation, timezone.now()
+        pool.status, pool.reserved_by, pool.reserved_at = "reserved", f"warehub:temu_jv:kid:{kid_id}", timezone.now()
         pool.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
         row.temu = pool.ean
         row.save(update_fields=["temu"])
-        return TemuEanAllocation.objects.create(kid=kid, pool=pool, source_ean=source_ean, temu_ean=pool.ean)
+        return TemuEanAllocation.objects.create(kid_id=kid_id, pool=pool, source_ean=source_ean, temu_ean=pool.ean)

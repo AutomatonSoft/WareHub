@@ -1,17 +1,22 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
+import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
+import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
+import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
 import { useLanguage } from "../use-labels";
 import { fetchInventoryRowsByKid } from "../../components/inventory/inventory-api";
+import { uploadProductImages } from "../../components/editor/product-image-api";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { Textarea } from "../../components/ui/textarea";
+import { categoryDetailsCopy, isSelectableTemuCategory, TemuCategoryPicker, type TemuAttribute, type TemuCategory, type TemuCategorySchema } from "./temu-category-picker";
+import { JvDescriptionEditor } from "./jv-description-editor";
+import { CreateProductImageGallery, type CreateProductGalleryItem } from "./create-product-image-gallery";
+import { normalizeHtmlToText } from "../../components/xljv/xljv-search-utils";
 
 const labels = {
   en: {
-    title: "Product name", description: "Description", photos: "Product photos (one HTTPS link per line)",
-    category: "Temu category ID", gross: "Retail price including VAT (EUR)", stock: "WareHub recorded stock",
+    title: "Product name", description: "Description", photos: "Product photos",
+    category: "TEMU category", gross: "Retail price including VAT (EUR)", stock: "WareHub recorded stock",
     prepare: "Dispatch in", minimum: "Minimum transit days", maximum: "Maximum transit days",
     handlingType: "Dispatch day type", transitType: "Transit day type", choose: "Choose", working: "Working days",
     calendar: "Calendar days", sourceEan: "Original JV EAN", temuEan: "Linked TEMU EAN (not verified)",
@@ -21,11 +26,11 @@ const labels = {
     disabled: "TEMU submission is disabled on this environment.",
     pendingIdentity: "Submission is paused until the verified separate TEMU EAN allocation and contract are available.",
     failed: "WareHub could not verify this product. No submission was made.",
-    submit: "Send to TEMU", saved: "Saved in WareHub. Not accepted or published by TEMUFLOW yet.", notAllocated: "Not allocated", unknown: "Not verified",
+    submit: "Save TEMU request in WareHub", saved: "Saved in WareHub. Not accepted or published by TEMUFLOW yet.", notAllocated: "Not allocated", unknown: "Not verified",
   },
   ru: {
-    title: "Название товара", description: "Описание", photos: "Фото товара (одна HTTPS-ссылка на строку)",
-    category: "ID категории Temu", gross: "Розничная цена с НДС (EUR)", stock: "Остаток по учёту WareHub",
+    title: "Название товара", description: "Описание", photos: "Фото товара",
+    category: "Категория TEMU", gross: "Розничная цена с НДС (EUR)", stock: "Остаток по учёту WareHub",
     prepare: "Дней до отправки", minimum: "Минимум дней в пути", maximum: "Максимум дней в пути",
     handlingType: "Тип дней обработки", transitType: "Тип дней перевозки", choose: "Выберите", working: "Рабочие дни",
     calendar: "Календарные дни", sourceEan: "Исходный EAN JV", temuEan: "Привязанный EAN TEMU (не проверен)",
@@ -35,11 +40,11 @@ const labels = {
     disabled: "Отправка в TEMU выключена на этом стенде.",
     pendingIdentity: "Отправка недоступна, пока не подтверждены отдельный EAN TEMU и контракт интеграции.",
     failed: "Не удалось проверить товар в WareHub. Ничего не отправлено.",
-    submit: "Отправить в TEMU", saved: "Сохранено в WareHub. Приём и публикация TEMUFLOW ещё не подтверждены.", notAllocated: "Не выделен", unknown: "Не подтверждено",
+    submit: "Сохранить заявку TEMU в WareHub", saved: "Сохранено в WareHub. Приём и публикация TEMUFLOW ещё не подтверждены.", notAllocated: "Не выделен", unknown: "Не подтверждено",
   },
   de: {
-    title: "Produktname", description: "Beschreibung", photos: "Produktfotos (ein HTTPS-Link pro Zeile)",
-    category: "Temu-Kategorie-ID", gross: "Verkaufspreis inkl. MwSt. (EUR)", stock: "Erfasster WareHub-Bestand",
+    title: "Produktname", description: "Beschreibung", photos: "Produktfotos",
+    category: "TEMU-Kategorie", gross: "Verkaufspreis inkl. MwSt. (EUR)", stock: "Erfasster WareHub-Bestand",
     prepare: "Tage bis zum Versand", minimum: "Mindestlaufzeit in Tagen", maximum: "Höchstlaufzeit in Tagen",
     handlingType: "Tagesart für Versandvorbereitung", transitType: "Tagesart für Transport", choose: "Auswählen", working: "Werktage",
     calendar: "Kalendertage", sourceEan: "Ursprüngliche JV-EAN", temuEan: "Verknüpfte TEMU-EAN (nicht bestätigt)",
@@ -49,7 +54,7 @@ const labels = {
     disabled: "Der TEMU-Versand ist in dieser Umgebung deaktiviert.",
     pendingIdentity: "Versand erst nach bestätigter separater TEMU-EAN und geprüftem Integrationsvertrag.",
     failed: "WareHub konnte den Artikel nicht prüfen. Es wurde nichts gesendet.",
-    submit: "An TEMU senden", saved: "In WareHub gespeichert. Annahme und Veröffentlichung sind noch nicht bestätigt.", notAllocated: "Nicht zugeteilt", unknown: "Nicht bestätigt",
+    submit: "TEMU-Anfrage in WareHub vormerken", saved: "In WareHub gespeichert. Annahme und Veröffentlichung sind noch nicht bestätigt.", notAllocated: "Nicht zugeteilt", unknown: "Nicht bestätigt",
   },
 } as const;
 
@@ -59,117 +64,325 @@ const packagingLabels = {
   de: ["MwSt. (%)", "Ursprungsland (ISO 2)", "Paketlänge (mm)", "Paketbreite (mm)", "Pakethöhe (mm)", "Paketgewicht (g)", "Variantenmerkmal", "Merkmalswert"],
 } as const;
 
+const galleryLabels = {
+  en: { add: "Add an image link", upload: "Upload photos", empty: "No photos yet", remove: "Remove photo",
+    uploading: "Uploading photos to WareHub…", uploaded: "Photos uploaded to WareHub.",
+    uploadFailed: "WareHub did not confirm all photos. Check the gallery; nothing will retry automatically.",
+    invalidFiles: "Choose JPEG, PNG or WebP: up to 10 MB per file, 25 MB per upload, 50 photos total.",
+    broken: "Remove or replace photos that failed to load.", details: "Product and shipping details",
+    unknown: "WareHub intake not confirmed. Check its status before trying again.", link: "Add photo" },
+  ru: { add: "Добавить фото по ссылке", upload: "Загрузить фото", empty: "Пока нет фотографий", remove: "Удалить фото",
+    uploading: "Загружаю фотографии в WareHub…", uploaded: "Фотографии загружены в WareHub.",
+    uploadFailed: "WareHub не подтвердил все фотографии. Проверьте галерею; автоматического повтора не будет.",
+    invalidFiles: "Выберите JPEG, PNG или WebP: до 10 МБ на файл, до 25 МБ за загрузку и не больше 50 фото всего.",
+    broken: "Удалите или замените фотографии, которые не загрузились.", details: "Данные товара и доставки",
+    unknown: "Приём заявки не подтверждён. Проверьте статус в WareHub перед повтором.", link: "Добавить фото" },
+  de: { add: "Bildlink hinzufügen", upload: "Fotos hochladen", empty: "Noch keine Fotos", remove: "Foto entfernen",
+    uploading: "Fotos werden in WareHub hochgeladen…", uploaded: "Fotos wurden in WareHub hochgeladen.",
+    uploadFailed: "WareHub hat nicht alle Fotos bestätigt. Prüfen Sie die Galerie; kein automatischer Wiederholungsversuch.",
+    invalidFiles: "JPEG, PNG oder WebP: je Datei bis 10 MB, je Upload bis 25 MB, insgesamt höchstens 50 Fotos.",
+    broken: "Nicht geladene Fotos entfernen oder ersetzen.", details: "Produkt- und Versanddetails",
+    unknown: "Annahme nicht bestätigt. Vor einem neuen Versuch den Status in WareHub prüfen.", link: "Foto hinzufügen" },
+} as const;
+
+function photoUrl(value: string): boolean {
+  if (value.length > 2000 || !value.startsWith("https://") || value.includes("#")) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname) && !url.username && !url.password;
+  } catch { return false; }
+}
+
+function safeTextDocument(value: string) {
+  return `<div style="white-space:pre-wrap">` + value.replace(/[&<>"']/g, c => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;",
+  })[c] ?? c) + "</div>";
+}
+
+function TemuVisualDescription({ value, label, onChange }: {
+  value: string; label: string; onChange: (value: string) => void;
+}) {
+  // Freeze srcDoc for the editor's mount so typing doesn't recreate the
+  // iframe. An authorized remount starts from the last plain draft value.
+  const [preview] = useState(() => safeTextDocument(value));
+  return <JvDescriptionEditor description={value} previewHtml={preview}
+    mode="preview" previewOnly descriptionLabel={label} codeLabel="" previewLabel=""
+    onModeChange={() => {}} onChange={html => onChange(normalizeHtmlToText(html.replace(/&nbsp;/gi, " ")))} />;
+}
+
 type Snapshot = { account: string | null; quantity: number | null; sourceEan: string | null; linkedTemuEan: string | null };
 type WireInventory = { main_ean_jv?: unknown; temu_ean?: unknown };
 type Source = { title: string; description: string; images: string[] };
 const ean = (value: unknown) => typeof value === "string" && /^\d{13}$/.test(value) ? value : null;
 
-export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | null; active: boolean; source: Source }) {
+export type TemuV16Candidate = { kidId: number; sourceEan: string; categorySchemaVersion: string; draft: TemuV16CreateDraft };
+export type TemuV16DraftHandle = { capture: () => TemuV16Candidate | null };
+
+export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
+  kidId: number | null; active: boolean; source: Source; draftHandle?: Ref<TemuV16DraftHandle>;
+}) {
   const lang = useLanguage();
   const t = labels[lang];
+  const gallery = galleryLabels[lang];
   const [vat, country, length, width, height, weight, variantName, variantValue] = packagingLabels[lang];
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [mode, setMode] = useState<boolean>();
   const [failed, setFailed] = useState(false);
   const [name, setName] = useState<string>();
   const [description, setDescription] = useState<string>();
-  const [photos, setPhotos] = useState<string>();
+  const [items, setItems] = useState<CreateProductGalleryItem[]>();
+  const [activePhoto, setActivePhoto] = useState("");
+  const [imageLink, setImageLink] = useState("");
+  const [broken, setBroken] = useState<Set<string>>(new Set());
+  const uploadsInFlight = useRef(false);
+  const mounted = useRef(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState<string>();
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const list = items ?? [...new Set(source.images.filter(photoUrl))].slice(0, 50)
+    .map(src => ({ id: src, src, isLocal: false }));
+  const photoBlocked = list.some(photo => photo.isLocal || broken.has(photo.id));
+  const initialDescription = normalizeHtmlToText(source.description.replace(/&nbsp;/gi, " "));
+  const descriptionText = description ?? initialDescription;
+  const [catalog, setCatalog] = useState<{ rows: TemuCategory[]; observedAt: string } | null>(null);
+  const categories = catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
+  const [categoryLoading, setCategoryLoading] = useState(false);
+  const [categoryId, setCategoryId] = useState("");
+  const [schema, setSchema] = useState<TemuCategorySchema | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [attributeValues, setAttributeValues] = useState<Record<string, string>>({});
+  const details = categoryDetailsCopy(lang);
+  const selectedCategory = (categories ?? []).find(row => row.category_id === categoryId && isSelectableTemuCategory(row, categories ?? []));
+  const verifiedSchema = schema?.category_id === categoryId && schema.schema_version === selectedCategory?.schema_version ? schema : null;
+  const required = verifiedSchema?.attributes.filter(attr => attr.required) ?? [];
+  function attributeKind(attr: TemuAttribute): "select" | null {
+    if (attr.input_kind !== "single_select" || attr.depends_on != null || (Array.isArray(attr.units) ? attr.units.length > 0 : attr.units != null)) return null;
+    return attr.allowed_values.length ? "select" : null;
+  }
+  const unsupported = required.some(attr => attributeKind(attr) === null);
+  const knownAttributes = Boolean(verifiedSchema) && !unsupported && required.every(attr => {
+    const value = attributeValues[attr.key]?.trim();
+    return Boolean(value) && (attributeKind(attr) !== "select" || attr.allowed_values.some(entry => entry.value === value));
+  });
+  function capturedDraft(form: HTMLFormElement) {
+    const fields = new FormData(form);
+    const draft = parseTemuV16CreateDraft(key => String(fields.get(key) ?? ""));
+    if (!draft || !knownAttributes || !verifiedSchema || !isFreshTemuCatalogObservation(verifiedSchema.observed_at)
+        || !isFreshTemuCatalogObservation(catalog?.observedAt)) return null;
+    return { categorySchemaVersion: verifiedSchema.schema_version,
+      draft: {...draft, ...(required.length ? { attributes: required.map(attr => ({key: attr.key, values: [attributeValues[attr.key].trim()]})) } : {})} };
+  }
+  function removePhoto(id: string) {
+    if (!uploadsInFlight.current) setItems(list.filter(photo => photo.id !== id));
+  }
+  async function addFiles(selection: FileList | null) {
+    if (!active || snapshot?.account !== "JV" || failed || busy || uploadsInFlight.current) return;
+    const files = Array.from(selection ?? []);
+    if (!files.length) return;
+    if (files.length + list.length > 50 || files.reduce((sum, file) => sum + file.size, 0) > 25_000_000 || files.some(file =>
+      !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size <= 0 || file.size > 10_000_000)) {
+      setUploadMessage(gallery.invalidFiles);
+      return;
+    }
+    uploadsInFlight.current = true;
+    setUploading(true);
+    setUploadMessage(gallery.uploading);
+    try {
+      const urls = await uploadProductImages(files);
+      if (!mounted.current) return;
+      if (urls.length !== files.length || urls.some(url => !photoUrl(url))) throw new Error("Invalid WareHub upload confirmation");
+      const known = new Set(list.map(item => item.src));
+      const additions = [...new Set(urls)].filter(src => !known.has(src)).map(src => ({id: src, src, isLocal: false}));
+      setItems([...list, ...additions]);
+      if (additions.length) setActivePhoto(additions[0].id);
+      setUploadMessage(gallery.uploaded);
+    } catch {
+      if (mounted.current) setUploadMessage(gallery.uploadFailed);
+    } finally {
+      uploadsInFlight.current = false;
+      if (mounted.current) setUploading(false);
+    }
+  }
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const [result, setResult] = useState<string>();
+  const [submissionUncertain, setSubmissionUncertain] = useState(false);
   const [allocatedEan, setAllocatedEan] = useState<string>();
 
   useEffect(() => {
     if (!active || kidId === null) return;
     const stop = new AbortController();
-    Promise.all([fetchInventoryRowsByKid(kidId, 1), loadTemuflowPendingMode(stop.signal)]).then(([response, result]) => {
+    // A disabled or unavailable sender does not prevent editing an authorized local draft.
+    void loadTemuflowPendingMode(stop.signal).then(result => {
+      if (!stop.signal.aborted) setMode(result.enabled === true);
+    }).catch(() => { if (!stop.signal.aborted) setMode(false); });
+    void fetchInventoryRowsByKid(kidId, 1).then(response => {
       if (stop.signal.aborted) return;
       const rows = Array.isArray(response) ? response : response.results ?? [];
       const row = rows.length === 1 && rows[0].entity === "kid" && rows[0].kid_id === kidId
         ? rows[0] as typeof rows[number] & WireInventory : null;
-      if (!row || typeof result.enabled !== "boolean") {
-        setFailed(true);
-        return;
-      }
+      if (!row) { setFailed(true); return; }
       setSnapshot({
         account: row.kid_account ?? null,
         quantity: typeof row.quantity === "number" && Number.isSafeInteger(row.quantity) && row.quantity >= 0 ? row.quantity : null,
         sourceEan: ean(row.main_ean_jv),
         linkedTemuEan: ean(row.temu_ean),
       });
-      setMode(result.enabled);
       setFailed(false);
     }).catch(() => { if (!stop.signal.aborted) setFailed(true); });
     return () => stop.abort();
   }, [active, kidId]);
 
-  if (kidId === null) return <p className="mt-4" role="status">{t.missingKid}</p>;
-  const ready = !failed && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
+  useEffect(() => {
+    if (!active || snapshot?.account !== "JV" || kidId === null) return;
+    const stop = new AbortController();
+    setCategoryLoading(true);
+    void loadTemuCategories(stop.signal).then(rows => {
+      if (!stop.signal.aborted) setCatalog(rows);
+    }).catch(() => { if (!stop.signal.aborted) setCatalog(null); })
+      .finally(() => { if (!stop.signal.aborted) setCategoryLoading(false); });
+    return () => stop.abort();
+  }, [active, snapshot?.account, kidId]);
+
+  useEffect(() => {
+    if (!active || !selectedCategory?.schema_version) return;
+    const stop = new AbortController();
+    setSchemaLoading(true);
+    void loadTemuCategorySchema(categoryId, stop.signal).then(value => {
+      if (!stop.signal.aborted) setSchema(value);
+    }).catch(() => { if (!stop.signal.aborted) setSchema(null); })
+      .finally(() => { if (!stop.signal.aborted) setSchemaLoading(false); });
+    return () => stop.abort();
+  }, [active, categoryId, selectedCategory?.schema_version]);
+
+  const ready = !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
+  useImperativeHandle(draftHandle, () => ({
+    capture: () => {
+      if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
+      const capture = capturedDraft(formRef.current);
+      return capture === null ? null : { kidId, sourceEan: snapshot.sourceEan, ...capture };
+    },
+  }));
+
+  if (kidId === null) return <p className="mt-4" role="status">{t.missingKid}</p>;
   const status = failed ? t.failed : !snapshot ? t.loading : snapshot.account !== "JV" ? t.jvOnly
     : mode ? (ready ? t.inStock : t.pendingIdentity) : t.disabled;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || busy || kidId === null || !snapshot?.sourceEan) return;
-    const fields = new FormData(event.currentTarget);
-    const field = (key: string) => String(fields.get(key) ?? "").trim();
-    const cents = (key: string) => {
-      const parts = field(key).match(/^(\d{1,9})(?:\.(\d{1,2}))?$/);
-      return parts ? Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0")) : NaN;
-    };
-    const images = field("photos").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    const min = Number(field("min"));
-    const max = Number(field("max"));
-    if (min > max || !Number.isSafeInteger(cents("gross")) || !Number.isSafeInteger(cents("vat"))
-        || images.length < 1 || images.length > 50 || images.some(x => !x.startsWith("https://"))) {
+    if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
+    const capture = capturedDraft(event.currentTarget);
+    if (capture === null) {
       setResult(t.failed);
       return;
     }
-    const dimensions_mm = { length: Number(field("length")), width: Number(field("width")), height: Number(field("height")) };
-    const weight_g = Number(field("weight"));
+    submitting.current = true;
     setBusy(true);
     setResult(undefined);
     try {
-      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, {
-        operation: "create", title: field("title"), description: field("description"), images,
-        category_id: field("category"), country_of_origin: field("country").toUpperCase(),
-        source_price: { amount_minor: cents("gross"), currency: "EUR", tax_basis: "gross", type: "retail", vat_rate_bps: cents("vat") },
-        packages: [{ dimensions_mm, weight_g }],
-        variations: [{ name: field("variation_name"), value: field("variation_value") }],
-        fulfillment: { market: "DE", availability_type: "in_stock", handling_days: Number(field("handling")),
-          transit_min_days: min, transit_max_days: max, handling_day_type: field("handling_type"), transit_day_type: field("transit_type") },
-      });
+      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, capture.categorySchemaVersion, capture.draft);
       if (!Number.isSafeInteger(reply.local_source_revision) || reply.local_source_revision < 1 || !ean(reply.temu_ean)) {
-        setResult(t.failed);
+        setSubmissionUncertain(true);
+        setResult(gallery.unknown);
         return;
       }
       setAllocatedEan(reply.temu_ean);
       setResult(t.saved);
-    } catch (error) {
-      setResult(error instanceof Error ? error.message : t.failed);
+    } catch {
+      setSubmissionUncertain(true);
+      setResult(gallery.unknown);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   return <section className="mt-4 space-y-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4" aria-labelledby="temu-jv-title">
     <h2 id="temu-jv-title" className="font-semibold">TEMU</h2>
     <p role="status">{status}</p>
-    <form className="space-y-4" onSubmit={submit}>
+    <form ref={formRef} className="space-y-4" onSubmit={submit} onInvalidCapture={event => {
+      const section = (event.target as HTMLElement).closest("details");
+      if (section) section.open = true;
+    }}>
       <fieldset disabled={!snapshot || failed || snapshot.account !== "JV" || busy} className="grid min-w-0 gap-4 md:grid-cols-2">
         <label className="space-y-1">{t.sourceEan}<Input readOnly value={snapshot?.sourceEan ?? t.unknown} /></label>
         <label className="space-y-1">{t.temuEan}<Input readOnly value={allocatedEan ?? snapshot?.linkedTemuEan ?? t.notAllocated} /></label>
         <label className="space-y-1 md:col-span-2">{t.title}
           <Input name="title" required maxLength={500} value={name ?? source.title} onChange={e => setName(e.target.value)} />
         </label>
-        <label className="space-y-1 md:col-span-2">{t.description}
-          <Textarea name="description" required rows={6} maxLength={20000} value={description ?? source.description} onChange={e => setDescription(e.target.value)} />
-        </label>
-        <label className="space-y-1 md:col-span-2">{t.photos}
-          <Textarea name="photos" rows={4} required value={photos ?? source.images.join("\n")} onChange={e => setPhotos(e.target.value)} />
-        </label>
-        <label className="space-y-1">{t.category}<Input name="category" required pattern="[0-9]{1,18}" inputMode="numeric" /></label>
+        <div className="md:col-span-2">
+          {active && !failed && snapshot?.account === "JV" && !busy
+            ? <TemuVisualDescription value={descriptionText} label={t.description} onChange={setDescription} />
+            : <p className="whitespace-pre-wrap">{snapshot?.account === "JV" ? descriptionText : ""}</p>}
+          <input type="hidden" name="description" value={descriptionText} />
+        </div>
+        <div className="space-y-2 md:col-span-2">
+          <CreateProductImageGallery items={list} activeItemId={activePhoto} previewAlt={t.photos}
+            emptyPreviewLabel={gallery.empty} emptyGalleryLabel={gallery.empty} uploadLabel={gallery.upload}
+            thumbnailAlt={index => `${t.photos} ${index + 1}`} deleteAlt={index => `${gallery.remove} ${index + 1}`}
+            onActiveItemChange={setActivePhoto} onDeleteItem={removePhoto}
+            onImageError={id => setBroken(prev => prev.has(id) ? prev : new Set([...prev, id]))}
+            onFilesSelected={files => void addFiles(files)}
+            onMoveItem={(id, target) => {
+              if (uploadsInFlight.current) return;
+              const from = list.findIndex(photo => photo.id === id), to = list.findIndex(photo => photo.id === target);
+              if (from < 0 || to < 0 || from === to) return;
+              const moved = [...list];
+              moved.splice(to, 0, moved.splice(from, 1)[0]);
+              setItems(moved);
+            }} />
+          <details>
+            <summary className="cursor-pointer text-sm">{gallery.add}</summary>
+            <div className="mt-2 flex gap-2">
+              <Input inputMode="url" aria-label={gallery.add} placeholder="https://" value={imageLink}
+                onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+                onChange={event => setImageLink(event.target.value)} />
+              <Button type="button" variant="outline" disabled={uploading || !photoUrl(imageLink.trim()) || list.length >= 50}
+                onClick={() => {
+                  const src = imageLink.trim();
+                  if (uploadsInFlight.current || !photoUrl(src) || list.some(photo => photo.src === src) || list.length >= 50) return;
+                  setItems([...list, { id: src, src, isLocal: false }]);
+                  setActivePhoto(src);
+                  setImageLink("");
+                }}>{gallery.link}</Button>
+            </div>
+          </details>
+          {uploadMessage && <p role="status" className="text-sm text-muted-foreground">{uploadMessage}</p>}
+          {list.some(photo => broken.has(photo.id)) && <p role="status" className="text-sm text-muted-foreground">{gallery.broken}</p>}
+          <input type="hidden" name="photos" value={list.filter(photo => !photo.isLocal && !broken.has(photo.id)).map(photo => photo.src).join("\n")} />
+        </div>
+        <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading}
+          selected={categoryId} onSelect={id => {
+            setSchema(null);
+            setAttributeValues({});
+            setCategoryId(id);
+          }} />
+        <input type="hidden" name="category" value={selectedCategory?.category_id ?? ""} />
+        {categoryId && (schemaLoading ? <p role="status">{details.schemaLoading}</p>
+          : !verifiedSchema ? <p role="status">{details.schemaUnavailable}</p>
+          : <div className="space-y-2 md:col-span-2">
+              {required.length > 0 && <div className="text-sm font-medium">{details.fields}</div>}
+              {unsupported && <p role="status">{details.unsupported}</p>}
+              {required.map(attr => {
+                const kind = attributeKind(attr);
+                const value = attributeValues[attr.key] ?? "";
+                const setValue = (next: string) => setAttributeValues(prev => ({...prev, [attr.key]:next}));
+                if (kind === "select") return <label key={attr.key} className="block space-y-1">{attr.name}
+                  <select value={value} required onChange={event => setValue(event.target.value)}
+                    className="h-10 w-full rounded-[var(--radius-control)] border border-border bg-background px-3">
+                    <option value="">{t.choose}</option>
+                    {attr.allowed_values.map(option => <option key={option.id} value={option.value}>{option.value}</option>)}
+                  </select>
+                </label>;
+                return null;
+              })}
+            </div>)}
         <label className="space-y-1">{t.gross}<Input name="gross" required type="number" min="0.01" step="0.01" /></label>
         <label className="space-y-1">{t.stock}<Input readOnly value={snapshot?.quantity ?? t.unknown} /></label>
         <p className="self-end text-sm text-muted-foreground">{t.inStock}</p>
+        <details className="md:col-span-2">
+          <summary className="cursor-pointer text-sm font-medium">{gallery.details}</summary>
+          <div className="mt-3 grid gap-4 md:grid-cols-2">
         <label className="space-y-1">{vat}<Input name="vat" required type="number" min={0} max={100} step="0.01" /></label>
         <label className="space-y-1">{country}<Input name="country" required pattern="[A-Za-z]{2}" /></label>
         {[["length", length], ["width", width], ["height", height], ["weight", weight]].map(([key, text]) =>
@@ -186,6 +399,8 @@ export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | n
             <option value="calendar">{t.calendar}</option>
           </select>
         </label>)}
+          </div>
+        </details>
       </fieldset>
       <Button type="submit" disabled={!ready || busy}>{t.submit}</Button>
       {result && <p role="status">{result}</p>}

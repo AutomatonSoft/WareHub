@@ -89,6 +89,46 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
     return NextResponse.json({ code: "TEMUFLOW_LEGACY_UI_DISABLED" }, { status: 503 });
   }
 
+  const pendingEligibilityPath = request.method === "GET"
+    && /^temuflow\/[1-9][0-9]*\/pending-eligibility-v1-6$/.test(normalizedPath);
+  if (pendingEligibilityPath) {
+    const headers = { "cache-control": "no-store" };
+    const sourceEans = request.nextUrl.searchParams.getAll("source_ean");
+    if (!realTemuflowUi || !authorizationHeader || sourceEans.length !== 1
+        || !/^[0-9]{13}$/.test(sourceEans[0]) || Array.from(request.nextUrl.searchParams.keys()).length !== 1) {
+      return NextResponse.json({ eligible: false }, { headers });
+    }
+    try {
+      const response = await fetch(
+        `${resolveOrchestratorTarget("http://orchestrator:8011/api/v1", normalizedPath)}?source_ean=${sourceEans[0]}`,
+        { method: "GET", headers: { authorization: authorizationHeader }, cache: "no-store", redirect: "error" },
+      );
+      return NextResponse.json({ eligible: response.ok && (await response.json())?.eligible === true }, { headers });
+    } catch {
+      return NextResponse.json({ eligible: false }, { headers });
+    }
+  }
+  const catalogPath = /^temuflow\/catalog\/categories(?:\/[1-9][0-9]{0,18}\/schema)?$/.test(normalizedPath);
+  if (normalizedPath.startsWith("temuflow/catalog/")) {
+    if (process.env.APP_ENV !== "stage" || !catalogPath || request.method !== "GET" || query) {
+      return NextResponse.json({ code: "TEMUFLOW_CATEGORY_CATALOG_DISABLED" }, { status: 503, headers: { "cache-control": "no-store" } });
+    }
+    if (!authorizationHeader) {
+      return NextResponse.json({ code: "warehub_authentication_required" }, { status: 401, headers: { "cache-control": "no-store" } });
+    }
+    try {
+      const response = await fetch(
+        resolveOrchestratorTarget("http://orchestrator:8011/api/v1", normalizedPath),
+        { method: "GET", headers: { authorization: authorizationHeader }, cache: "no-store", redirect: "error" }
+      );
+      return new NextResponse(await response.text(), {
+        status: response.status, headers: { "content-type": "application/json", "cache-control": "no-store" }
+      });
+    } catch {
+      return NextResponse.json({ code: "TEMUFLOW_CATEGORY_CATALOG_UNAVAILABLE" }, { status: 503, headers: { "cache-control": "no-store" } });
+    }
+  }
+
   const pendingPath = request.method === "POST"
     && /^temuflow\/[1-9][0-9]*\/pending-intake(?:-v1-6)?$/.test(normalizedPath);
   if (pendingPath) {

@@ -149,6 +149,11 @@ test("eBay requires confirmation and publishes each account with its own draft a
       `ebay_${site.kind.toLowerCase()}`, [{ src: `https://example.test/${site.kind}.jpg`, isLocal: false }],
     ])),
     getLocalImageFilesForTab: (tab) => [tab],
+    // VM-extracted React handlers need these closure bindings explicitly.
+    temuCandidate: { value: "previous TEMU selection" },
+    selectedTemu: true,
+    setTemuCandidate: (value) => { context.temuCandidate = value; },
+    setSelectedTemu: (value) => { context.selectedTemu = value; },
     setSelectedPublishSiteIds: (ids) => { context.selectedPublishSiteIds = ids; },
     setIsPublishSitesDialogOpen: (open) => { context.open = open; },
     showToast: (...args) => calls.push(args),
@@ -156,6 +161,8 @@ test("eBay requires confirmation and publishes each account with its own draft a
   };
   handler("openPublishSitesDialog", context)();
   assert.equal(context.open, true);
+  assert.equal(context.temuCandidate, null);
+  assert.equal(context.selectedTemu, false);
   assert.deepEqual([...context.selectedPublishSiteIds], ["ebay-dep"]);
   assert.equal(calls.length, 0);
   context.selectedPublishSiteIds = new Set(sites.map((site) => site.id));
@@ -190,6 +197,7 @@ function publicationContext(activeTab = "xl") {
   ])) });
   const context = {
     allMarketplaceSites: sites, selectedPublishSiteIds: new Set(sites.map(site => site.id)),
+    selectedTemu: false,
     activeTab, activeDraftContextKey: "kid-42", primaryActionLoading: false,
     publishingBatchRef: { current: false },
     JV_SITE_KEY_BY_MARKETPLACE_SITE_ID: { "jvmoebel-de": "JV_DE" }, XL_MARKETPLACE_SITE_IDS: ["xlmoebel_de", "xlmoebel_ch"],

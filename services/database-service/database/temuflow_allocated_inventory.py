@@ -4,14 +4,14 @@ import re
 from hmac import compare_digest
 from pathlib import Path
 
-from django.db import OperationalError, transaction
+from django.db import DatabaseError, OperationalError, connection, transaction
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .ean_ownership import normalized_ean
 from .models import EANPool, Ean, Kid, ProductAttributes, TemuEanAllocation
 from .marketplace_barcode_dispatch import bounded_stage_lock_wait, is_lock_timeout, parse_stage_barcode_pilot
-from .temuflow_ean_allocation import _assert_pool_ownership, _has_catalog_or_usage_alias, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin
+from .temuflow_ean_allocation import _assert_pool_ownership, _has_catalog_or_usage_alias, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin, observe_pinned_allocation_eligibility
 from .temuflow_views import TemuflowServicePermission
 
 
@@ -96,3 +96,27 @@ class TemuAllocatedInventoryAPIView(APIView):
             raise
         except (ValueError, TemuEanAllocation.DoesNotExist, Ean.DoesNotExist, ProductAttributes.DoesNotExist):
             return Response({"code": "TEMU_V16_ALLOCATION_UNVERIFIED"}, status=409)
+
+
+class TemuAllocationEligibilityAPIView(TemuAllocatedInventoryAPIView):
+    """Private service-only no-allocation preview; never use as a reservation."""
+    http_method_names = ["get", "head"]
+
+    def get(self, request, pk):
+        headers = {"Cache-Control": "no-store"}
+        if not self._authorized(request, pk):
+            return Response({"eligible": False}, headers=headers)
+        values = request.query_params.getlist("source_ean")
+        if len(values) != 1 or not re.fullmatch(r"[0-9]{13}", values[0]):
+            return Response({"eligible": False}, headers=headers)
+        try:
+            if connection.vendor != "postgresql" or connection.in_atomic_block:
+                return Response({"eligible": False}, headers=headers)
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    cursor.execute("SET LOCAL statement_timeout = '1500ms'")
+                eligible = observe_pinned_allocation_eligibility(kid_id=pk, source_ean=values[0])
+        except (DatabaseError, ValueError):
+            eligible = False
+        return Response({"eligible": eligible}, headers=headers)
