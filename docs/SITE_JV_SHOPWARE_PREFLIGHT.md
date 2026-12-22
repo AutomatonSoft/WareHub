@@ -48,3 +48,46 @@ A separately approved, stage-only Shopware integration must grant READ for produ
 shopware_existing_fields takes exact linked nonvariant leaf identity and a matching catalog snapshot. Unknown/absent snapshot is not permission to patch. For existing global fields require evidence the product is exclusive to this channel or explicit approved field ownership; inventory requires explicit stock ownership in either case. Supported plans are positive Decimal target price (keep every other simple currency entry), stock, manufacturer/delivery references, category append only, target-channel main category, and ProductMedia append/reorder/cover. Preserve all existing gallery links and their Media IDs and never delete, repoint, unassign or change active state. Existing tax changes remain out of scope because they change pricing semantics for all currencies. A target price plan is withheld if any existing currency record has non-round-trippable promotion/reference metadata. A scoped main category does not change another sales channel's main category. Localized content remains in shopware_payload under explicit language ownership.
 
 Do not directly drive HTTP from this plan. Before enabling calls, bounded Stage verification must build these complete snapshots (prices, categories, media/cover, main categories, visibility, variants), establish actor ACL and field ownership, and guard freshness before replacement. Preserve target row and unrelated data under concurrent edits; if Stage provides no safe conditional/atomic write for a shared array, block that update instead of racing it. Parent/child inheritance, advanced pricing/UVP, tax changes, country/locale SEO and redirects, legacy SKU/Sofort/store/unit/specials semantics, file upload/lifecycle, category removals, and actual scoped deactivation remain unproven or deliberately out of scope. Prior single Stage read was denied; no subsequent request was made.
+
+## Live read-only Stage evidence and exact route adapter
+
+Using the existing credential file without copying or printing credentials,
+Shopware Stage accepted OAuth and the catalog reads. The observed metadata
+contained 43/43 domains, 31/31 channels, 11/11 currencies, three tax options
+and 20 delivery options. An exact manufacturer lookup returned one JVMOEBEL.
+These are admin metadata findings, not buyer availability or write permission.
+
+The supplied local legacy config currently enables exactly JV_DE, JV_AT, JV_CH
+and JV_CO_UK. The new read-only adapter independently confirmed these complete
+channel/language/currency bindings using one Stage token:
+
+| Existing key / diagnostic | Exact Shopware domain | Locale | Currency |
+| --- | --- | --- | --- |
+| JV_DE | jvmoebel.de | de-DE | EUR |
+| JV_AT | jvmoebel.at | de-DE (separate language ID from DE) | EUR |
+| JV_CH | jvmoebel.ch | de-DE | CHF |
+| JV_CO_UK | jvfurniture.co.uk | en-GB | GBP |
+| Distinct France, diagnostic only | jvmeubles.fr | fr-FR | EUR |
+| Swiss French, diagnostic only | jvmoebel.ch/fr | fr-FR | CHF |
+| Swiss Italian, diagnostic only | jvmoebel.ch/it | it-IT | CHF |
+
+France and Germany have distinct channel IDs; Swiss locales share the Swiss
+channel but have different language IDs. The DE stage alias points to the DE
+channel, not to France or to JV_MAIN. JV_MAIN is a distinct legacy `main`
+source, not in the current enabled list and intentionally excluded from
+Product Editor. No fallback is configured. A separate French site requires
+explicitly adding its approved legacy key and its target, not changing DE.
+Duplicate Shopware delivery labels (including 8–12 and 4–8 weeks) cannot
+select a delivery time. The new selector requires an approved exact UUID
+for each site/language/legacy delivery ID, preserving ID zero.
+
+`read_configured_jv_stage_targets` joins the existing
+`source_config.jv_site_catalog` (also used by `views_read.JVSitesByEANAPIView`
+and `batch_sites.sites_for_family`) to complete Shopware domain evidence;
+it validates channel, locale, currency, and navigation identifiers. The
+reader has no defaults; it uses one bounded Stage token and rejects missing,
+extra or ambiguous approved domains. No existing HTTP entry point, Create
+Product, Product Editor, batch/worker/toggle, provider setting, or import
+flow has been switched. Next inputs for safe write planning remain exact
+per-site delivery/category/tax ownership and an approved existing product for
+identity readback. No authorized Shopware product write has occurred.

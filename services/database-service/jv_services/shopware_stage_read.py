@@ -124,8 +124,13 @@ class ShopwareStageReader:
     def search(
         self, resource: Resource, *, page: int = 1, product_number: str | None = None,
     ) -> SearchPage:
+        _search_request(resource, page, product_number)
+        return self._search_with_bearer(self._token(), resource, page=page, product_number=product_number)
+
+    def _search_with_bearer(self, bearer: str, resource: Resource, *, page: int = 1,
+                            product_number: str | None = None) -> SearchPage:
         path, body = _search_request(resource, page, product_number)
-        response = _exchange("POST", path, body, self._token())
+        response = _exchange("POST", path, body, bearer)
         records = response.get("data")
         total = response.get("total")
         if (
@@ -142,8 +147,12 @@ class ShopwareStageReader:
         return SearchPage(projected, page, total)
 
     def detail(self, resource: Resource, item_id: str) -> dict:
+        _detail_path(resource, item_id)
+        return self._detail_with_bearer(self._token(), resource, item_id)
+
+    def _detail_with_bearer(self, bearer: str, resource: Resource, item_id: str) -> dict:
         path = _detail_path(resource, item_id)
-        response = _exchange("GET", path, None, self._token())
+        response = _exchange("GET", path, None, bearer)
         row = _project(resource, response.get("data", response))
         if row["id"] != item_id:
             raise StageReadError("catalog_identity_mismatch")
