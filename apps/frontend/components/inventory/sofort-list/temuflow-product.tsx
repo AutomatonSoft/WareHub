@@ -50,6 +50,17 @@ function parseDelivery(fields: typeof emptyDelivery): TemuflowFulfillment {
   return { market: "DE", handling_days, transit_min_days, transit_max_days, day_type: fields.day_type };
 }
 
+export function TemuflowProductSection({ kidId }: { kidId: number }) {
+  const [opened, setOpened] = useState(false);
+  return (
+    <details className="mb-4 rounded-[var(--radius-card)] border border-border/70 bg-card p-4"
+      onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
+      <summary className="cursor-pointer font-medium">TEMUFLOW · Mock</summary>
+      {opened && <TemuflowProduct key={kidId} kidId={kidId} />}
+    </details>
+  );
+}
+
 export function TemuflowProduct({ kidId }: { kidId: number }) {
   const [snapshot, setSnapshot] = useState<TemuflowSnapshot>();
   const [statusError, setStatusError] = useState("");
