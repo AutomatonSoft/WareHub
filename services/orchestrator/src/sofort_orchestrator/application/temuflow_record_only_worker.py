@@ -19,6 +19,7 @@ from ..infra.temuflow_capability import RecordOnlyBinding
 from ..infra.temuflow_client import operation_request_fingerprint
 from ..infra.temuflow_frozen_submission import _freeze
 from ..infra.temuflow_system_claim import SystemIntakeLedger
+from ..infra.temuflow_warehub_identity import recheck_jv_employee
 from .temuflow_record_only import RecordOnlyIntake
 from .temuflow_pending_admission import PendingIntakePolicy
 

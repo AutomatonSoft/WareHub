@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from uuid import uuid4
 
@@ -119,12 +120,15 @@ class RecordOnlyIntake:
 
     def send_first(
         self, ledger: SystemIntakeLedger, *, kid: int, source_revision: int, verified_current_digest: str,
+        authorize_send: Callable[[], bool],
     ):
         """Trusted inputs only: caller supplies a recomputed digest and previously prepared intent."""
         evidence = self.evidence()
         # A configured accepted target never opens a POST gate, even if both bits say true.
         if not evidence.intake_ready or evidence.ready or evidence.target is not None:
             raise TemuflowError(409, "TEMUFLOW_RECORD_ONLY_INTAKE_NOT_AVAILABLE")
+        if authorize_send() is not True:
+            raise TemuflowError(403, "WAREHUB_JV_EMPLOYEE_NOT_ELIGIBLE")
         claim = ledger.start_once(kid=kid, source_revision=source_revision,
                                   verified_current_digest=verified_current_digest, require_record_only=True)
         ack = None

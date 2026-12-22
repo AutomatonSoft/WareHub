@@ -40,6 +40,7 @@ class Settings:
         self.temuflow_record_only_send_enabled = os.getenv("TEMUFLOW_RECORD_ONLY_SEND_ENABLED", "0") == "1"
         self.temuflow_record_only_pilot = os.getenv("TEMUFLOW_RECORD_ONLY_PILOT", "")
         self.temuflow_record_only_api_key = os.getenv("TEMUFLOW_RECORD_ONLY_API_KEY", "")
+        self.temuflow_jv_eligibility_token = os.getenv("TEMUFLOW_JV_ELIGIBILITY_TOKEN", "")
         self.temuflow_real_read_enabled = os.getenv("TEMUFLOW_REAL_READ_ENABLED", "0") == "1"
         self.temuflow_real_read_key = os.getenv("TEMUFLOW_REAL_READ_KEY", "")
         self.temuflow_mock_enabled = os.getenv("TEMUFLOW_MOCK_ENABLED", "0") == "1"
