@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
+from dataclasses import dataclass
+from typing import Literal, cast
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 import httpx
 
@@ -108,6 +113,53 @@ _REAL_STAGE_READ_PATH = re.compile(
 )
 
 
+_COMMAND_KEY_LOOKUP = "/commands/by-idempotency-key/"
+_COMMAND_KEY = re.compile(r"[A-Za-z0-9._:-]{8,128}")
+_REQUEST_FINGERPRINT = re.compile(r"[a-f0-9]{64}")
+CommandStatus = Literal["RECEIVED", "ACCEPTED", "REJECTED", "CONTRACT_UNAVAILABLE"]
+_COMMAND_STATUSES = ("RECEIVED", "ACCEPTED", "REJECTED", "CONTRACT_UNAVAILABLE")
+
+
+@dataclass(frozen=True)
+class CommandKeyReadback:
+    command_id: UUID
+    status: CommandStatus
+
+
+def operation_request_fingerprint(*, external_product_id: str, if_match: int | None, body: dict) -> str:
+    """Port of provider d1987b2 services.submit fingerprint; use the original JSON body."""
+    if if_match is not None and (type(if_match) is not int or not 0 <= if_match <= 999_999_999):
+        raise ValueError("If-Match must already be normalized")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", external_product_id):
+        raise ValueError("Invalid external product ID")
+    if not isinstance(body, dict) or not isinstance(body.get("operation"), str):
+        raise ValueError("Missing operation in original request body")
+    canonical = json.dumps(
+        {"kind": body["operation"], "id": external_product_id, "if_match": if_match, "body": body},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _verified_readback(data: dict, expected_fingerprint: str) -> CommandKeyReadback:
+    if set(data) != {"command_id", "status", "request_fingerprint"}:
+        raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED")
+    command_id, status, fingerprint = data["command_id"], data["status"], data["request_fingerprint"]
+    if (
+        not isinstance(command_id, str) or status not in _COMMAND_STATUSES
+        or not isinstance(fingerprint, str) or not _REQUEST_FINGERPRINT.fullmatch(fingerprint)
+        or not hmac.compare_digest(fingerprint, expected_fingerprint)
+    ):
+        raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED")
+    try:
+        parsed = UUID(command_id)
+    except ValueError:
+        raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED") from None
+    if str(parsed) != command_id:
+        raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED")
+    return CommandKeyReadback(parsed, cast(CommandStatus, status))
+
+
 class RealStageTemuflowReadClient(TemuflowClient):
     """Unwired controlled real read transport; no operation submission or stock sync."""
 
@@ -119,11 +171,32 @@ class RealStageTemuflowReadClient(TemuflowClient):
         self._configure(HttpClient(timeout, 0), _REAL_STAGE_ORIGIN, api_key, timeout)
 
     def _request(self, method: str, path: str, request_id: str, *, payload=None, key=None, version=None) -> dict:
-        if method != "GET" or any(value is not None for value in (payload, key, version)):
+        if method != "GET" or payload is not None or version is not None:
+            raise TemuflowError(405, "TEMUFLOW_REAL_READ_ONLY")
+        if path == _COMMAND_KEY_LOOKUP:
+            if not isinstance(key, str) or not _COMMAND_KEY.fullmatch(key):
+                raise TemuflowError(400, "TEMUFLOW_COMMAND_KEY_INVALID")
+            try:
+                return super()._request(method, path, request_id, key=key)
+            except TemuflowError as exc:
+                # Includes status 404. Hide raw response and underlying exception context.
+                raise TemuflowError(exc.status, "TEMUFLOW_COMMAND_UNVERIFIED") from None
+        if key is not None:
             raise TemuflowError(405, "TEMUFLOW_REAL_READ_ONLY")
         if not _REAL_STAGE_READ_PATH.fullmatch(path):
             raise TemuflowError(400, "TEMUFLOW_REAL_READ_PATH_NOT_ALLOWED")
         return super()._request(method, path, request_id)
+
+    def command_by_idempotency_key(
+        self, idempotency_key: str, request_id: str, *, expected_fingerprint: str,
+    ) -> CommandKeyReadback:
+        """Only return positively correlated command evidence; never authorize resubmission."""
+        if not isinstance(expected_fingerprint, str) or not _REQUEST_FINGERPRINT.fullmatch(expected_fingerprint):
+            raise TemuflowError(400, "TEMUFLOW_COMMAND_FINGERPRINT_INVALID")
+        if not isinstance(request_id, str) or not _COMMAND_KEY.fullmatch(request_id) or request_id == idempotency_key:
+            raise TemuflowError(400, "TEMUFLOW_COMMAND_REQUEST_ID_INVALID")
+        data = self._request("GET", _COMMAND_KEY_LOOKUP, request_id, key=idempotency_key)
+        return _verified_readback(data, expected_fingerprint)
 
     def close(self) -> None:
         self.http.close()
