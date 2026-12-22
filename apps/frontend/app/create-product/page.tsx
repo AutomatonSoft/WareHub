@@ -1,5 +1,6 @@
 "use client";
 
+import { NewShopwareSitePanel, newShopwareSiteIntent } from "./shopware-new-site-panel";
 import { optedInShopwareStageSite, ShopwareStageWorkbench } from "../../components/product-editor/shopware-stage-workbench";
 
 import type { ReactNode } from "react";
@@ -1232,12 +1233,15 @@ export default function CreateProductPage() {
   const publishingBatchRef = useRef(false);
   const feedback = useMarketplaceFeedback(activeTab);
   const activeTabMeta = getCreateProductTabMeta(activeTab, t);
+  const shopwareStageIntent = newShopwareSiteIntent(searchParams.get("kid"));
+  const newShopwareJvTab = activeTab === "jv" && Boolean(shopwareStageIntent);
   const controller = useCreateProductController({
     t,
     showToast,
     sourceSite: activeTabMeta.sourceSite,
     mainEanFamily: activeTabMeta.mainEanFamily,
     preferredSourceSiteKey: activeTabMeta.sourceSiteKey,
+    suppressLegacyJvSource: newShopwareJvTab,
     onFailure: feedback.report,
   });
   const [jvName, setJvName] = useState("");
@@ -1585,8 +1589,10 @@ export default function CreateProductPage() {
     () => buildXlDescriptionFields(sourcePayload),
     [sourcePayload],
   );
+  const requestedKidId = Number(searchParams.get("kid"));
+  const newShopwareSite = controller.kidContext?.kidId === shopwareStageIntent?.kidId ? shopwareStageIntent : null;
   const activeReservationFamily: MarketplaceReservationFamily | null =
-    activeTabMeta.marketplace ? activeTabMeta.mainEanFamily : null;
+    newShopwareJvTab ? null : activeTabMeta.marketplace ? activeTabMeta.mainEanFamily : null;
   const activeReservedMarketplaceEan = activeReservationFamily
     ? reservedMarketplaceEans[activeReservationFamily] ?? ""
     : "";
@@ -2929,7 +2935,6 @@ export default function CreateProductPage() {
     }
   }
 
-  const requestedKidId = Number(searchParams.get("kid"));
   const temuflowKidId = controller.kidContext?.kidId === requestedKidId ? requestedKidId : null;
   const temuSource = controller.sourceSnapshot?.ean === controller.kidContext?.mainEanJv
     && controller.sourceSnapshot?.siteKey.startsWith("JV") ? controller.sourceSnapshot : null;
@@ -2978,11 +2983,11 @@ export default function CreateProductPage() {
           </div>
 
           {activeTab !== "temu_jv" && <div className="flex min-h-10 items-center justify-end gap-3">
-            <CreateProductEanPoolPanel />
+            {!newShopwareJvTab && <CreateProductEanPoolPanel />}
             <button
               type="button"
               onClick={openPublishSitesDialog}
-              disabled={primaryActionLoading || !canCreateProduct}
+              disabled={primaryActionLoading || !canCreateProduct || newShopwareJvTab}
               className="flex min-h-10 items-center justify-center rounded-[var(--radius-control)] bg-primary px-4 py-2 text-sm font-semibold uppercase tracking-[0.08em] text-primary-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
               title={
                 activeTab === "jv"
@@ -3007,7 +3012,7 @@ export default function CreateProductPage() {
               images: temuSource?.imageUrls ?? [] }} />
         </div>
         <PublishSitesDialog
-          open={isPublishSitesDialogOpen}
+          open={isPublishSitesDialogOpen && !newShopwareJvTab}
           title={activeTabMeta.label}
           sites={publishSiteOptions}
           selectedSiteIds={selectedPublishSiteIds}
@@ -3018,7 +3023,10 @@ export default function CreateProductPage() {
 
         {activeTab === "jv" ? (
           <div className="mt-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4">
-            <ShopwareStageWorkbench key={jvArtikelnr || "new-jv"} original={{
+            {newShopwareJvTab ? (newShopwareSite
+              ? <NewShopwareSitePanel key={newShopwareSite.kidId} {...newShopwareSite} />
+              : <p className="text-sm text-muted-foreground">Waiting for the approved WareHub KID. No legacy source is loaded.</p>)
+            : <ShopwareStageWorkbench key={jvArtikelnr || "new-jv"} original={{
               article: jvArtikelnr, ean: asTrimmedString(controller.kidContext?.mainEanJv || sourcePayload.ean),
               name: jvName, description: jvDescription, gross: jvPrice, metaTitle: jvMetaTitle,
               metaDescription: jvMetaDescription, keywords: jvMetaKeyword,
@@ -3032,7 +3040,8 @@ export default function CreateProductPage() {
               legacy_unit_id: asIntegerOrUndefined(sourceJvFields.einheitid) ?? 6,
               legacy_reference_unit_id: asIntegerOrUndefined(sourceJvFields.grundeinheit) ?? 6,
               legacy_package_count: 1,
-            }} />
+            }} />}
+            {!newShopwareJvTab && (
             <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
               <JvCreateProductPanel
                 fields={{ name: jvName, urlKey: jvUrlKey, artikelnr: jvArtikelnr, price: jvPrice, evp: jvEvp, bezeichnung: jvBezeichnung, kurzbeschreibung: jvKurzbeschreibung, shortDescriptionReal: jvShortDescriptionReal, metaTitle: jvMetaTitle, metaDescription: jvMetaDescription, metaKeyword: jvMetaKeyword, description: jvDescription, isActive: jvIsActive, isSofort: jvIsSofort }}
@@ -3093,7 +3102,7 @@ export default function CreateProductPage() {
                   }}
                 />
               </div>
-            </div>
+            </div>)}
           </div>
         ) : null}
 
