@@ -1,0 +1,127 @@
+name: Read Stage inventory for KID 1631
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-deploy
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    if: github.repository == 'AutomatonSoft/WareHub' && github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.WAREHUB_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 2
+    environment: stage
+    steps:
+      - name: Read the pinned Stage item
+        shell: bash
+        env:
+          STAGE_SSH_HOST: ${{ vars.STAGE_SSH_HOST }}
+          STAGE_SSH_USER: ${{ vars.STAGE_SSH_USER }}
+          STAGE_SSH_PORT: ${{ vars.STAGE_SSH_PORT }}
+          STAGE_DEPLOY_PATH: ${{ vars.STAGE_DEPLOY_PATH }}
+          STAGE_SSH_KNOWN_HOSTS: ${{ secrets.STAGE_SSH_KNOWN_HOSTS }}
+          STAGE_SSH_KEY_SECRET: ${{ secrets.STAGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
+             "$STAGE_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ &&
+             "$STAGE_SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ &&
+             "$STAGE_SSH_PORT" =~ ^[0-9]{1,5}$ &&
+             -n "$STAGE_SSH_KNOWN_HOSTS" && -n "$STAGE_SSH_KEY_SECRET" ]] ||
+            fail configuration_unavailable
+          (( 10#$STAGE_SSH_PORT >= 1 && 10#$STAGE_SSH_PORT <= 65535 )) ||
+            fail configuration_unavailable
+          umask 077
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          printf '%s\n' "$STAGE_SSH_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$key_dir/key"
+          unset STAGE_SSH_KEY_SECRET STAGE_SSH_KNOWN_HOSTS
+
+          result="" rc=0
+          result="$(timeout 35s ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=8 \
+            -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -i "$key_dir/key" -p "$STAGE_SSH_PORT" -- "$STAGE_SSH_USER@$STAGE_SSH_HOST" \
+            'bash --noprofile --norc -s' 2>/dev/null <<'REMOTE'
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          cd /opt/warehub/stage || fail stage_mismatch
+          exec 9</opt/warehub/.stage-deploy.lock
+          flock -sn 9 || fail stage_busy
+          state=.deploy-state.env
+          read_state() {
+            awk -F= -v key="$1" '$1 == key {n++; value=substr($0, index($0, "=")+1)}
+                END {if (n == 1 && value != "") print value; else exit 1}' "$state"
+          }
+          [[ "$(read_state SOURCE_COMMIT_SHA)" == 831f4d1ba78791541e49bff19d856efdbe8d8a5e ]] || fail stage_mismatch
+          runtime() {
+            local role="$1" expected="$2" id image
+            id="$(docker ps --filter label=com.docker.compose.project=warehub-stage \
+              --filter "label=com.docker.compose.service=$role" --format '{{.ID}}')"
+            [[ "$id" =~ ^[a-f0-9]{12}$ && -n "$expected" ]] || return 1
+            image="$(docker inspect --format '{{.Config.Image}}' "$id")"
+            [[ "$image" == "$expected" ]] || return 1
+            printf '%s' "$id"
+          }
+          services="$(runtime services "$(read_state SERVICES_REF)")" || fail stage_mismatch
+          orchestrator="$(runtime orchestrator "$(read_state ORCHESTRATOR_REF)")" || fail stage_mismatch
+          [[ "$services" != "$orchestrator" ]] || fail stage_mismatch
+          docker exec -i "$orchestrator" python -B - <<'PY'
+          import http.client
+          import json
+          import os
+
+          def fail(status):
+              print(f"status={status}")
+              raise SystemExit(1)
+
+          token = os.environ.get("ORCHESTRATOR_SERVICE_AUTH_TOKEN", "").strip()
+          if os.environ.get("APP_ENV") != "stage" or not token:
+              fail("configuration_unavailable")
+          connection = http.client.HTTPConnection("services", 8000, timeout=5)
+          try:
+              connection.request("GET", "/api/v1/kids/1631/temuflow-inventory-snapshot/",
+                                 headers={"X-WareHub-Service-Token": token, "Accept": "application/json"})
+              response = connection.getresponse()
+              if response.status != 200:
+                  fail(response.status)
+              if response.getheader("Content-Type", "").split(";", 1)[0].strip() != "application/json":
+                  fail("invalid_snapshot")
+              body = response.read(8193)
+              if len(body) > 8192:
+                  fail("invalid_snapshot")
+              row = json.loads(body)
+          except (OSError, http.client.HTTPException, ValueError):
+              fail("unverified_snapshot")
+          finally:
+              connection.close()
+          if (not isinstance(row, dict) or row.get("schema") != "warehub-inventory-v1"
+                  or type(row.get("kid_id")) is not int or row["kid_id"] != 1631):
+              fail("invalid_snapshot")
+          if not {"account", "available_quantity"} <= row.keys():
+              fail("invalid_snapshot")
+          account = row["account"]
+          quantity = row["available_quantity"]
+          if account not in (None, "JV", "XL", "CH") or (
+              quantity is not None and (type(quantity) is not int or not 0 <= quantity <= 10_000_000)
+          ):
+              fail("invalid_snapshot")
+          print(f"status=200 account={account or 'null'} available_quantity={quantity if quantity is not None else 'null'}")
+          PY
+          REMOTE
+          )" || rc=$?
+          if (( rc == 0 )) && [[ "$result" =~ ^status=200\ account=(JV|XL|CH|null)\ available_quantity=([0-9]{1,8}|null)$ ]]; then
+            printf '%s\n' "$result"
+          elif [[ "$result" =~ ^status=([1-5][0-9]{2}|stage_mismatch|stage_busy|configuration_unavailable|invalid_snapshot|unverified_snapshot)$ ]]; then
+            printf '%s\n' "$result"
+            exit 1
+          else
+            fail read_unavailable
+          fi
