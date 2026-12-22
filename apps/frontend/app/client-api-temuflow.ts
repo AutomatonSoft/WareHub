@@ -68,3 +68,10 @@ export function submitTemuflowPendingIntake(kidId: number, ean: string, draft: o
 export function loadTemuflowPendingMode(signal: AbortSignal) {
   return request<{ enabled: boolean }>(`${base}/pending-ui-mode`, { signal });
 }
+
+export function submitTemuV16PendingIntake(kidId: number, sourceEan: string, draft: object) {
+  return request<{ local_source_revision: number; temu_ean: string }>(`${base}/${kidId}/pending-intake-v1-6`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source_ean: sourceEan, draft }),
+  }, false);
+}

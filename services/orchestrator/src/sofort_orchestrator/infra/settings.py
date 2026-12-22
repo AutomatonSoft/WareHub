@@ -56,6 +56,7 @@ class Settings:
         self.service_auth_token = (os.getenv("ORCHESTRATOR_SERVICE_AUTH_TOKEN") or "").strip()
         self.app_env = os.getenv("APP_ENV", "")
         self.temuflow_pending_enabled = os.getenv("TEMUFLOW_PENDING_ENABLED", "0") == "1"
+        self.temuflow_v16_kid_id = os.getenv("WAREHUB_TEMU_V16_KID_ID", "")
         self.temuflow_pending_policy_id = os.getenv("TEMUFLOW_PENDING_POLICY_ID", "")
         self.temuflow_pending_seller = os.getenv("TEMUFLOW_PENDING_SELLER", "")
         self.temuflow_pending_source = os.getenv("TEMUFLOW_PENDING_SOURCE", "")

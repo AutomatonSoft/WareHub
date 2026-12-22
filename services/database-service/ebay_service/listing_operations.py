@@ -400,6 +400,7 @@ def _execute_inventory_operation(
         )
         inventory_item, image_validation = prepare_inventory_images(inventory_item)
         if use_default_location:
+            EbayOAuthClient.reserve_inventory_barcodes(inventory_item)
             normalized_offer["merchantLocationKey"] = _default_merchant_location_key(client=client, account=account)
         client.create_or_replace_inventory_item(
             account=account,
@@ -533,6 +534,10 @@ def _execute_inventory_operation(
     checked_item, image_validation = prepare_inventory_images(current_item)
     if checked_item != current_item:
         client.create_or_replace_inventory_item(account=account, sku=sku, item=checked_item, marketplace_id=marketplace_id)
+    else:
+        # Re-publication already fetched the exact inventory item, so guard
+        # its actual GTIN even when no normalization requires a new PUT.
+        EbayOAuthClient.reserve_inventory_barcodes(checked_item)
     published = client.publish_offer(account=account, offer_id=listing.offer_id)
     return _save_listing(
         listing=listing,

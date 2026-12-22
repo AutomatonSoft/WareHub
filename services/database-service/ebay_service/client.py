@@ -338,6 +338,18 @@ class EbayOAuthClient:
             operation=f"create_{policy_type}_policy",
         )
 
+    @staticmethod
+    def reserve_inventory_barcodes(item: dict[str, Any]) -> None:
+        from database.ean_ownership import EanOwnershipConflict
+        from database.marketplace_barcode_dispatch import ebay_inventory_barcodes, reserve_outbound_barcodes
+
+        try:
+            reserve_outbound_barcodes("marketplace-barcode-dispatch.ebay", ebay_inventory_barcodes(item))
+        except EanOwnershipConflict:
+            raise EbayApiError("eBay barcode is reserved for TEMU.", status_code=409) from None
+        except ValueError:
+            raise EbayApiError("eBay barcode reservation unavailable.", status_code=503) from None
+
     def create_or_replace_inventory_item(
         self,
         *,
@@ -346,6 +358,7 @@ class EbayOAuthClient:
         item: dict[str, Any],
         marketplace_id: str = "EBAY_DE",
     ) -> None:
+        self.reserve_inventory_barcodes(item)
         access_token = self._seller_access_token(account=account)
         self._seller_put(
             token=access_token,
@@ -499,6 +512,7 @@ class EbayOAuthClient:
             item_fields.append(f"<PrimaryCategory><CategoryID>{xml_escape(category_id)}</CategoryID></PrimaryCategory>")
         item_specifics = legacy_item.get("item_specifics")
         if isinstance(item_specifics, dict):
+            EbayOAuthClient.reserve_inventory_barcodes({"product": {"aspects": item_specifics}})
             entries = []
             for name, values in item_specifics.items():
                 value_list = values if isinstance(values, list) else [values]

@@ -5,6 +5,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from urllib.parse import urlparse
 from database.permissions import SessionRolePermission
 from .external_requests import (
+    KauflandBarcodeAdmissionError,
     change_product_by_ean,
     create_product_by_ean,
     delete_product_by_ean,
@@ -190,6 +191,8 @@ class ChangeProductByEANAPIView(APIView):
         try:
             data = change_product_by_ean(payload)
             return Response(data, status=200)
+        except KauflandBarcodeAdmissionError as exc:
+            return Response({"code": exc.code}, status=exc.status_code)
         except requests.HTTPError as exc:
             status_code = exc.response.status_code if exc.response is not None else 502
             details = None
@@ -247,6 +250,8 @@ class KauflandProductActiveStateAPIView(APIView):
             )
             apply_active_state(controller=serializer.validated_data["controller"], ean=ean, active=self.active)
             return Response(data, status=200)
+        except KauflandBarcodeAdmissionError as exc:
+            return Response({"code": exc.code}, status=exc.status_code)
         except requests.HTTPError as exc:
             status_code = exc.response.status_code if exc.response is not None else 502
             try:
@@ -282,6 +287,8 @@ class CreateProductByEANAPIView(APIView):
                 payload.pop(image_field, None)
         try:
             data = create_product_by_ean(payload)
+        except KauflandBarcodeAdmissionError as exc:
+            return Response({"code": exc.code}, status=exc.status_code)
         except requests.HTTPError as exc:
             status_code = exc.response.status_code if exc.response is not None else 502
             details = None

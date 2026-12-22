@@ -42,7 +42,7 @@ from jv_services.sync_utils import (
 from jv_services.view_helpers import to_date_or_none, to_datetime_or_none
 from jv_services.views_push_state import mark_push_failed, mark_push_pending, mark_push_pushed
 from jv_services.views_write_products import create_local_product_from_source, update_local_product_from_source
-from kaufland.external_requests import set_product_active_state
+from kaufland.external_requests import KauflandBarcodeAdmissionError, set_product_active_state
 from kaufland.publication_service import apply_active_state as apply_kaufland_publication_active_state
 from kaufland.models import KauflandPublication
 from otto_service.external_requests import OttoExternalAPIError, OttoExternalProductsClient
@@ -1088,7 +1088,24 @@ def _apply_xl_deactivate(*, ean: str, site_key: str, inactive: bool, actor: str)
     }
 
 
+def _hood_barcode_write_block(*, ean, site_key, body):
+    from .ean_ownership import EanOwnershipConflict
+    from .marketplace_barcode_dispatch import reserve_outbound_barcodes
+
+    try:
+        reserve_outbound_barcodes("marketplace-barcode-dispatch.hood", (ean, body.get("ean")))
+    except (EanOwnershipConflict, ValueError) as exc:
+        conflict = isinstance(exc, EanOwnershipConflict)
+        return {"ok": False, "site_key": site_key, "channel": "HOOD",
+                "status_code": 409 if conflict else 503,
+                "details": {"code": "hood_ean_reserved_for_temu" if conflict else "hood_ean_hold_unavailable"}}
+    return None
+
+
 def _apply_hood_patch(*, ean: str, site_key: str, account: str, payload: dict) -> dict:
+    blocked = _hood_barcode_write_block(ean=ean, site_key=site_key, body=payload)
+    if blocked:
+        return blocked
     external_response = None
     last_error = None
     for candidate_url in build_patch_urls(ean):
@@ -1365,6 +1382,9 @@ def _apply_hood_restore_from_snapshot(*, ean: str, site_key: str, account: str) 
             },
         }
 
+    blocked = _hood_barcode_write_block(ean=ean, site_key=site_key, body=payload)
+    if blocked:
+        return blocked
     external_response = None
     last_error = None
     for candidate_url in build_create_urls(ean):
@@ -1878,6 +1898,9 @@ def _apply_kaufland_active_state(*, ean: str, site_key: str, controller: str, in
             controller=controller,
             active=not bool(inactive),
         )
+    except KauflandBarcodeAdmissionError as exc:
+        return {"ok": False, "site_key": site_key, "channel": "KAUFLAND",
+                "status_code": exc.status_code, "details": {"code": exc.code}}
     except requests.HTTPError as exc:
         response = exc.response
         status_code = response.status_code if response is not None else status.HTTP_502_BAD_GATEWAY
@@ -1952,6 +1975,7 @@ def _apply_otto_active_state(*, ean: str, site_key: str, controller: str, inacti
                 quantity = int(product["quantity"])
             except (KeyError, TypeError, ValueError) as exc:
                 raise OttoExternalAPIError("OTTO Quantity is invalid for activation.") from exc
+            OttoExternalProductsClient.reserve_product_barcodes([product])
             if quantity == 0:
                 update = client.create_or_update_products(
                     controller=controller,

@@ -1,0 +1,98 @@
+"""Network-private Stage allocation snapshot, never a browser entry point."""
+import os
+import re
+from hmac import compare_digest
+from pathlib import Path
+
+from django.db import OperationalError, transaction
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .ean_ownership import normalized_ean
+from .models import EANPool, Ean, Kid, ProductAttributes, TemuEanAllocation
+from .marketplace_barcode_dispatch import bounded_stage_lock_wait, is_lock_timeout, parse_stage_barcode_pilot
+from .temuflow_ean_allocation import _assert_pool_ownership, _has_catalog_or_usage_alias, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin
+from .temuflow_views import TemuflowServicePermission
+
+
+class TemuAllocatedInventoryAPIView(APIView):
+    permission_classes = [TemuflowServicePermission]
+
+    def _authorized(self, request, kid):
+        if (os.getenv("APP_ENV") != "stage" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1"
+                or os.getenv("WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED") != "1"):
+            return False
+        # Same one-item owner boundary as the orchestrator; never accept a browser-supplied pin.
+        if os.getenv("WAREHUB_TEMU_V16_KID_ID") != str(kid):
+            return False
+        token_path = os.getenv("TEMUFLOW_JV_ELIGIBILITY_TOKEN_FILE", "")
+        received = request.headers.get("X-WareHub-TEMUFlow-Eligibility-Token", "")
+        try:
+            with Path(token_path).open("r", encoding="ascii") as secret:
+                expected = secret.read(130).strip()
+        except (OSError, ValueError):
+            return False
+        return bool(re.fullmatch(r"[A-Za-z0-9_-]{32,128}", expected)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", received) and compare_digest(expected, received))
+
+    @staticmethod
+    def _snapshot(kid, proof):
+        pilot = parse_stage_barcode_pilot(os.environ)
+        if (kid, proof.pool_id, proof.source_ean, proof.temu_ean) != (
+            pilot.kid_id, pilot.pool_id, pilot.source_ean, pilot.target_ean,
+        ):
+            raise ValueError("Allocation snapshot no longer matches the exact approved pin")
+        row = Ean.objects.select_for_update().get(kid_id=kid)
+        attrs = ProductAttributes.objects.select_for_update().get(kid_id=kid)
+        pool = EANPool.objects.select_for_update().get(pk=proof.pool_id)
+        if (normalized_ean(row.main_ean_jv) != proof.source_ean
+                or normalized_ean(row.temu) != proof.temu_ean or pool.ean != proof.temu_ean
+                or pool.reserved_by != f"warehub:temu_jv:kid:{kid}" or pool.status not in ("reserved", "used")
+                or type(attrs.quantity) is not int or not 0 < attrs.quantity <= 10_000_000):
+            raise ValueError("Allocation snapshot no longer matches inventory")
+        if not _target_is_distinct(row, canonical_gtin(proof.temu_ean)):
+            raise ValueError("Target is no longer distinct")
+        _assert_pool_ownership(proof.temu_ean, kid_id=kid)
+        if _has_catalog_or_usage_alias(proof.temu_ean):
+            raise ValueError("Allocated TEMU identity has a legacy catalogue conflict")
+        return Response({
+            "schema": "warehub-temu-inventory-v2", "kid_id": kid, "account": "JV",
+            "available_quantity": attrs.quantity, "eans": sorted({proof.source_ean, proof.temu_ean}),
+            "allocation": {"source_ean": proof.source_ean, "temu_ean": proof.temu_ean,
+                           "temu_allocation_id": str(proof.pk)},
+        }, headers={"Cache-Control": "no-store"})
+
+    @transaction.atomic
+    def post(self, request, pk):
+        if not self._authorized(request, pk):
+            return Response({"code": "TEMU_V16_ALLOCATION_DISABLED"}, status=403)
+        if not isinstance(request.data, dict) or set(request.data) != {"source_ean"}:
+            return Response({"code": "TEMU_V16_SOURCE_INVALID"}, status=422)
+        try:
+            with transaction.atomic():
+                proof = allocate_warehub_temu_gtin(kid_id=pk, source_ean=request.data["source_ean"])
+                return self._snapshot(pk, proof)
+        except OperationalError as exc:
+            if is_lock_timeout(exc):
+                return Response({"code": "TEMU_V16_ALLOCATION_LOCK_UNAVAILABLE"}, status=503)
+            raise
+        except (ValueError, Ean.DoesNotExist, ProductAttributes.DoesNotExist):
+            return Response({"code": "TEMU_V16_ALLOCATION_UNVERIFIED"}, status=409)
+
+    @transaction.atomic
+    def get(self, request, pk):
+        if not self._authorized(request, pk):
+            return Response({"code": "TEMU_V16_ALLOCATION_DISABLED"}, status=403)
+        try:
+            with transaction.atomic():
+                bounded_stage_lock_wait()
+                if not Kid.objects.select_for_update().filter(pk=pk, account="JV", archived=False).first():
+                    raise ValueError
+                proof = TemuEanAllocation.objects.select_for_update().get(kid_id=pk)
+                return self._snapshot(pk, proof)
+        except OperationalError as exc:
+            if is_lock_timeout(exc):
+                return Response({"code": "TEMU_V16_ALLOCATION_LOCK_UNAVAILABLE"}, status=503)
+            raise
+        except (ValueError, TemuEanAllocation.DoesNotExist, Ean.DoesNotExist, ProductAttributes.DoesNotExist):
+            return Response({"code": "TEMU_V16_ALLOCATION_UNVERIFIED"}, status=409)

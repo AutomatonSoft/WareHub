@@ -8,7 +8,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { buttonVariants } from "../../components/ui/button";
-import { TemuflowProductSection } from "../../components/inventory/sofort-list/temuflow-product";
+import { TemuJvCreatePanel } from "./temu-jv-create-panel";
 import { getSofortListReturnHref } from "../../components/inventory/sofort-list/sofort-list-navigation";
 
 import { AppShell } from "../../components/layout/app-shell";
@@ -94,6 +94,7 @@ const PAGE_TABS = [
   "ebay_jv",
   "ebay_xl",
   "ebay_dep",
+  "temu_jv",
 ] as const;
 type CreateProductTab = "main" | (typeof PAGE_TABS)[number];
 type OttoCreateProductTab = "otto_jv" | "otto_xl";
@@ -329,6 +330,8 @@ function getCreateProductTabLabel(
       return `${t.channelEbay} XL`;
     case "ebay_dep":
       return `${t.channelEbay} DEP`;
+    case "temu_jv":
+      return "TEMU";
     default:
       return tab;
   }
@@ -2928,6 +2931,8 @@ export default function CreateProductPage() {
 
   const requestedKidId = Number(searchParams.get("kid"));
   const temuflowKidId = controller.kidContext?.kidId === requestedKidId ? requestedKidId : null;
+  const temuSource = controller.sourceSnapshot?.ean === controller.kidContext?.mainEanJv
+    && controller.sourceSnapshot?.siteKey.startsWith("JV") ? controller.sourceSnapshot : null;
 
   return (
     <AppShell
@@ -2939,7 +2944,6 @@ export default function CreateProductPage() {
           {t.back}: {t.navSofortList}
         </Link>
       </div>
-      {temuflowKidId ? <TemuflowProductSection key={temuflowKidId} kidId={temuflowKidId} /> : null}
       <MarketplaceFormFeedback failure={feedback.failure} clear={feedback.clear}>
       <div className="rounded-[var(--radius-card)] border border-border/70 bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2960,6 +2964,7 @@ export default function CreateProductPage() {
                   key={tab}
                   type="button"
                   onClick={() => setActiveTab(tab)}
+                  aria-pressed={isActive}
                   className={[
                     "h-10 min-w-[110px] rounded-[var(--radius-control)] border px-4 text-xs font-semibold uppercase tracking-normal shadow-sm transition-colors hover:border-primary/35 hover:bg-primary/5",
                     getDiscoveryTabClass(discovery),
@@ -2972,7 +2977,7 @@ export default function CreateProductPage() {
             })}
           </div>
 
-          <div className="flex min-h-10 items-center justify-end gap-3">
+          {activeTab !== "temu_jv" && <div className="flex min-h-10 items-center justify-end gap-3">
             <CreateProductEanPoolPanel />
             <button
               type="button"
@@ -2993,9 +2998,14 @@ export default function CreateProductPage() {
                 aria-label={t.createProductLoadingSourceData}
               />
             ) : null}
-          </div>
+          </div>}
         </div>
 
+        <div hidden={activeTab !== "temu_jv"}>
+          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"}
+            source={{ title: temuSource?.productName ?? "", description: temuSource?.description ?? "",
+              images: temuSource?.imageUrls ?? [] }} />
+        </div>
         <PublishSitesDialog
           open={isPublishSitesDialogOpen}
           title={activeTabMeta.label}
@@ -3087,7 +3097,7 @@ export default function CreateProductPage() {
           </div>
         ) : null}
 
-        {activeTab !== "jv" && !isEbayMarketplace ? (
+        {activeTab !== "jv" && activeTab !== "temu_jv" && !isEbayMarketplace ? (
           <div className="mt-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4">
             <div className={[
               "flex flex-col gap-4 xl:flex-row",

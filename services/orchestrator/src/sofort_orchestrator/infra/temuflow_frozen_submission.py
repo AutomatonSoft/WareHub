@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from ..domain.temuflow import SplitFulfillment, TemuflowDraft, operation_payload, product_identity, stock_only_warehub_intake, valid_available_quantity, valid_gtin
+from ..domain.temuflow import SplitFulfillment, TemuAllocatedIdentity, TemuflowDraft, operation_payload, product_identity, stock_only_warehub_intake, valid_available_quantity, valid_gtin
 from .temuflow_client import operation_request_fingerprint
 
 
@@ -59,8 +59,9 @@ def freeze_submission(
         raise ValueError("Pending intent requires an authenticated subject and owner policy identity")
     if not _IDENTITY.fullmatch(seller) or not _IDENTITY.fullmatch(namespace) or type(kid) is not int or not 0 < kid < 2**63:
         raise ValueError("Invalid policy source or KID")
+    allocated = trusted_inventory.get("schema") == "warehub-temu-inventory-v2"
     if (
-        trusted_inventory.get("schema") != "warehub-inventory-v1"
+        trusted_inventory.get("schema") not in ("warehub-inventory-v1", "warehub-temu-inventory-v2")
         or type(trusted_inventory.get("kid_id")) is not int or trusted_inventory["kid_id"] != kid
         or trusted_inventory.get("account") not in ("JV", "XL", "CH")
         or not valid_available_quantity(trusted_inventory.get("available_quantity"))
@@ -76,14 +77,23 @@ def freeze_submission(
     draft = stock_only_warehub_intake(TemuflowDraft.model_validate(draft_input))
     if draft.operation != "create" or not all((draft.fulfillment, draft.source_price, draft.images)):
         raise ValueError("A CREATE snapshot requires explicit price, delivery and images")
+    allocation = None
+    if allocated:
+        allocation = TemuAllocatedIdentity.model_validate(trusted_inventory.get("allocation"))
+        if trusted_inventory["account"] != "JV" or allocation.source_ean != selected_ean or (
+            set(eans) != {allocation.source_ean, allocation.temu_ean}
+        ):
+            raise ValueError("Allocated TEMU proof does not match the authoritative JV snapshot")
+        matched = selected_ean
     external_id = product_identity(namespace, kid)
     body = operation_payload(draft, product_id=external_id, revision=1, ean=matched,
-                             availability=trusted_inventory["available_quantity"])
+                             availability=trusted_inventory["available_quantity"], allocation=allocation)
     frozen = _freeze({
         "schema": "warehub-create-intent-v1", "seller": seller, "namespace": namespace, "source": policy_source,
         "inventory": {"kid_id": kid, "account": trusted_inventory["account"], "eans": eans, "available_quantity": trusted_inventory["available_quantity"]},
         "request": body,
-        **({"contract_version": "1.5.0"} if isinstance(draft.fulfillment, SplitFulfillment) else {}),
+        **({"contract_version": "1.6.0"} if allocated else
+           {"contract_version": "1.5.0"} if isinstance(draft.fulfillment, SplitFulfillment) else {}),
     })
     request_body = _freeze(body)
     if len(request_body) > 256 * 1024:

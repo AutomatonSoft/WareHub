@@ -90,7 +90,7 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
   }
 
   const pendingPath = request.method === "POST"
-    && /^temuflow\/[1-9][0-9]*\/pending-intake$/.test(normalizedPath);
+    && /^temuflow\/[1-9][0-9]*\/pending-intake(?:-v1-6)?$/.test(normalizedPath);
   if (pendingPath) {
     if (process.env.APP_ENV !== "stage") {
       return NextResponse.json({ code: "temuflow_pending_disabled" }, { status: 503 });

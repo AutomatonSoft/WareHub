@@ -6,6 +6,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 
+from database.ean_ownership import exclude_temu_allocated_pool_items
 from database.models import EANPool, EANUsage
 
 from .models import ImportedProduct
@@ -142,7 +143,7 @@ def next_temp_source_product_id(site: str, site_key: str) -> int:
 
 def take_free_ean_from_pool(*, site: str, site_key: str, actor: str) -> tuple[str | None, str | None]:
     pool_item = (
-        EANPool.objects.select_for_update()
+        exclude_temu_allocated_pool_items(EANPool.objects.select_for_update())
         .filter(status="free")
         .order_by("ean", "id")
         .first()

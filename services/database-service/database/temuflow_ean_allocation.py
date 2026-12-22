@@ -1,0 +1,98 @@
+"""Source-only Stage allocation; trusted employee admission must run before calling."""
+import os
+
+from django.db import transaction
+from django.db.models import Q
+from django.db.models.functions import Trim
+from django.utils import timezone
+
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership
+from catalog_core.models import ImportedProduct
+from hood_service.models import HoodApiResponseJV, HoodApiResponseXL, HoodProductSnapshot
+from kaufland.models import KauflandPublication, Product as KauflandCatalogProduct
+from otto_service.models import OttoProductJV, OttoProductXL, OttoPublication
+
+from .marketplace_barcode_dispatch import SCOPES, bounded_stage_lock_wait, parse_stage_barcode_pilot
+
+from .models import EANPool, EANUsage, Ean, EanStatus, EbayListing, IdempotencyRecord, Kid, ProductAttributes, TemuEanAllocation
+
+
+def _target_is_distinct(row, target):
+    return all(canonical_gtin(normalized_ean(getattr(row, field))) != target
+               for field in ean_fields(Ean) if field != "temu")
+
+
+def _assert_pool_ownership(value, *, kid_id=None):
+    assert_ean_available(value, kid_id=kid_id, all_gtin_aliases=True)
+
+
+def _has_catalog_or_usage_alias(value):
+    aliases = gtin_aliases(value)
+    # Check both barcode columns, including historical untrimmed entries.
+    catalog = ImportedProduct.all_objects.annotate(
+        barcode=Trim("ean"), source_barcode=Trim("source_ean_field"),
+    ).filter(Q(barcode__in=aliases) | Q(source_barcode__in=aliases))
+    usage = EANUsage.objects.annotate(barcode=Trim("ean__ean")).filter(barcode__in=aliases)
+    remote_claim = IdempotencyRecord.objects.filter(
+        scope__in=(*SCOPES, "shopware.stage.jv.inactive.scalar.once"),
+        idem_key=f"ean:{canonical_gtin(value)}",
+    )
+    if catalog.exists() or usage.exists() or remote_claim.exists():
+        return True
+    if any(model.objects.annotate(barcode=Trim("ean")).filter(barcode__in=aliases).exists()
+           for model in (OttoPublication, OttoProductJV, OttoProductXL, HoodApiResponseJV,
+                         HoodApiResponseXL, HoodProductSnapshot, KauflandPublication, KauflandCatalogProduct)):
+        return True
+    listing_match = Q(source_barcode__in=aliases)
+    for alias in aliases:
+        listing_match |= Q(legacy_ean_to_variation_sku__has_key=alias)
+    return EbayListing.objects.annotate(source_barcode=Trim("source_ean")).filter(listing_match).exists()
+
+
+@transaction.atomic
+def allocate_warehub_temu_gtin(*, kid_id, source_ean):
+    """One atomic reservation and stable replay; no publish status mutation."""
+    if (os.getenv("APP_ENV") != "stage" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1"
+            or os.getenv("WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED") != "1"):
+        raise ValueError("TEMU EAN allocation is disabled")
+    pilot = parse_stage_barcode_pilot(os.environ)
+    if type(kid_id) is not int or kid_id != pilot.kid_id or source_ean != pilot.source_ean:
+        raise ValueError("Exact approved KID and source EAN are required")
+    bounded_stage_lock_wait()
+    kid = Kid.objects.select_for_update().filter(pk=kid_id, account="JV", archived=False).first()
+    row = Ean.objects.select_for_update().filter(kid_id=kid_id).first() if kid else None
+    if row is None or normalized_ean(row.main_ean_jv) != pilot.source_ean:
+        raise ValueError("Exact owned JV source EAN not found")
+    attrs = ProductAttributes.objects.select_for_update().filter(kid_id=kid_id).first()
+    if attrs is None or type(attrs.quantity) is not int or not 0 < attrs.quantity <= 10_000_000:
+        raise ValueError("Authoritative available stock is not confirmed")
+
+    reservation = f"warehub:temu_jv:kid:{kid_id}"
+    proof = TemuEanAllocation.objects.select_for_update().filter(kid_id=kid_id).first()
+    pool = EANPool.objects.select_for_update().filter(pk=pilot.pool_id, ean=pilot.target_ean).first()
+    if pool is None or not _target_is_distinct(row, canonical_gtin(pilot.target_ean)):
+        raise ValueError("Exact approved distinct pool entry is not available")
+
+    if proof is None and (pool.status != "free" or pool.reserved_by or str(row.temu or "").strip()
+                          or EanStatus.objects.select_for_update().filter(ean_id=kid_id, temu=True).exists()):
+        raise ValueError("Existing TEMU identity requires independent reconciliation")
+
+    with serialize_ean_ownership([pilot.source_ean, pilot.target_ean]):
+        _assert_pool_ownership(pilot.source_ean, kid_id=kid_id)
+        _assert_pool_ownership(pilot.target_ean, kid_id=kid_id if proof else None)
+        aliases_in_use = (EANPool.objects.annotate(bare_ean=Trim("ean"))
+                          .filter(bare_ean__in=gtin_aliases(pilot.target_ean))
+                          .exclude(pk=pool.pk).exclude(status="free").exists())
+        if aliases_in_use or _has_catalog_or_usage_alias(pilot.target_ean):
+            raise ValueError("Approved TEMU identity is not clear of legacy aliases")
+        if proof is not None:
+            if (proof.pool_id != pilot.pool_id or proof.source_ean != pilot.source_ean
+                    or proof.temu_ean != pilot.target_ean or normalized_ean(row.temu) != pilot.target_ean
+                    or pool.reserved_by != reservation or pool.status not in ("reserved", "used")):
+                raise ValueError("Existing TEMU allocation no longer matches the exact approved pool row")
+            return proof
+        pool.status, pool.reserved_by, pool.reserved_at = "reserved", reservation, timezone.now()
+        pool.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
+        row.temu = pool.ean
+        row.save(update_fields=["temu"])
+        return TemuEanAllocation.objects.create(kid=kid, pool=pool, source_ean=source_ean, temu_ean=pool.ean)

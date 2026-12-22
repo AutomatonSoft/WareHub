@@ -5,6 +5,25 @@ from decimal import Decimal
 BASE_URL = "https://kl.automatonsoft.de"
 
 
+class KauflandBarcodeAdmissionError(Exception):
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.code = "kaufland_ean_reserved_for_temu" if status_code == 409 else "kaufland_ean_hold_unavailable"
+        super().__init__(self.code)
+
+
+def _reserve_ean(ean):
+    from database.ean_ownership import EanOwnershipConflict
+    from database.marketplace_barcode_dispatch import reserve_outbound_barcodes
+
+    try:
+        reserve_outbound_barcodes("marketplace-barcode-dispatch.kaufland", (ean,))
+    except EanOwnershipConflict:
+        raise KauflandBarcodeAdmissionError(409) from None
+    except ValueError:
+        raise KauflandBarcodeAdmissionError(503) from None
+
+
 def _json_safe(value):
     if isinstance(value, dict):
         return {str(k): _json_safe(v) for k, v in value.items()}
@@ -59,6 +78,7 @@ def get_product_publication_status(ean: str, controller: str) -> dict:
 
 
 def change_product_by_ean(payload: dict) -> dict:
+    _reserve_ean(payload.get("ean"))
     url = f"{BASE_URL}/api/products/ean/change/"
     response = requests.patch(
         url,
@@ -98,6 +118,8 @@ def delete_product_by_ean(*, ean: str, controller: str) -> dict:
 
 
 def set_product_active_state(*, ean: str, controller: str, active: bool) -> dict:
+    if active:
+        _reserve_ean(ean)
     action = "activate" if active else "deactivate"
     url = f"{BASE_URL}/api/products/{action}/{ean}"
     request = requests.post if active else requests.delete
@@ -113,6 +135,7 @@ def create_product_by_ean(payload: dict) -> dict:
     payload = _json_safe(payload)
     # Validate JSON-serializability before sending upstream.
     json.dumps(payload, ensure_ascii=False)
+    _reserve_ean(payload.get("ean"))
     response = requests.put(
         url,
         json=payload,

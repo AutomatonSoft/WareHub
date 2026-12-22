@@ -1,3 +1,4 @@
+from database.ean_ownership import protect_catalog_eans
 from database.models import EANPool, EANUsage
 
 from .models import (
@@ -49,12 +50,13 @@ def record_ean_usage(
     defaults = {"local_product_id": product.id}
     if source_product_id is not None:
         defaults["source_product_id"] = source_product_id
-    EANUsage.objects.update_or_create(
-        ean=pool_item,
-        site=site,
-        site_key=site_key,
-        defaults=defaults,
-    )
+    with protect_catalog_eans(ean):
+        EANUsage.objects.update_or_create(
+            ean=pool_item,
+            site=site,
+            site_key=site_key,
+            defaults=defaults,
+        )
 
 
 def bulk_create_descriptions(product: ImportedProduct, descriptions, *, modified_default: bool) -> None:
