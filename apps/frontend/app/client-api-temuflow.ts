@@ -112,10 +112,10 @@ export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: T
 
 function attributeRow(value: unknown): value is TemuAttribute {
   if (!obj(value) || typeof value.key !== "string" || !TEMU_ID.test(value.key)
-      || !text(value.name) || typeof value.required !== "boolean"
+      || !text(value.name, 180) || typeof value.required !== "boolean"
       || !(value.control_type === null || typeof value.control_type === "number" && Number.isSafeInteger(value.control_type))
       || !Array.isArray(value.allowed_values) || value.allowed_values.length > 1000
-      || !value.allowed_values.every(entry => obj(entry) && text(entry.id,128) && text(entry.value))) return false;
+      || !value.allowed_values.every(entry => obj(entry) && typeof entry.id === "string" && TEMU_ID.test(entry.id) && text(entry.value, 180))) return false;
   return new Set(value.allowed_values.map(entry => entry.id)).size === value.allowed_values.length
     && new Set(value.allowed_values.map(entry => entry.value)).size === value.allowed_values.length
     && "units" in value && "depends_on" in value

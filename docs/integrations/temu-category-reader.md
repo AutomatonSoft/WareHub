@@ -8,7 +8,7 @@ uses a separate private catalogue-only key, verified TLS, no proxies,
 redirects, external write methods, retries or user-selected origin. Seller
 FK is set by trusted configuration; the browser cannot set it.
 
-Read-only provider source: TEMUFLOW `0970d9fb925435f95c614593d9d65e76d3526a10`
+Read-only provider source: TEMUFLOW `bc1d9fdd2201eb2e36ed6b54023361c4f4a8df60`
 on the exact deployed provider base. Provider remains OFF until provisioned.
 Deploy both readers and use a read-only private key mounted to the Stage
 orchestrator only, with `TEMUFLOW_CATALOG_READ_ENABLED=1`,
@@ -30,7 +30,9 @@ an invented provider field. Before allocation, Stage revalidates the
 approved employee, explicitly matched seller identity, fresh category
 schema, exact version, confirmed country/package/variation constraints
 and every supplied or required attribute against the current explicit
-controls and allowed values. It then rechecks the independent private
+controls and allowed values. Browser and gateway accept at most 200
+properties and require unique option IDs and display values; any unsupported
+required control or unknown metadata leaves the draft editable but unsendable. It then rechecks the independent private
 KID/ownership/pool eligibility through a no-write observation; only the
 locked first-intake allocator can actually reserve an exact free GTIN. Unrecognized or required unsupported
 controls fail closed; no creating local intent or selecting an EAN first.

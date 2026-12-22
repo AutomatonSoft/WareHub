@@ -129,6 +129,23 @@ def _validate_tree(tree: Tree) -> None:
             parent = rows[parent].parent_id
 
 
+def _validate_schema_fields(data: Schema) -> None:
+    if len(data.attributes) > 200 or len({item.key for item in data.attributes}) != len(data.attributes):
+        raise CatalogUnavailable
+    for item in data.attributes:
+        dep = item.depends_on
+        choices = item.allowed_values
+        if (not item.name.isprintable() or any(not option.value.isprintable() for option in choices)
+                or len({option.id for option in choices}) != len(choices)
+                or len({option.value for option in choices}) != len(choices)):
+            raise CatalogUnavailable
+        if item.input_kind == "single_select" and (
+            not choices or item.control_type is None or item.units
+            or dep.parent_key is not None or dep.parent_values or dep.show_condition is not None
+        ):
+            raise CatalogUnavailable
+
+
 def read_catalog(*, key: str, seller_id: str, category_id: str | None = None) -> dict:
     if not _TOKEN.fullmatch(key) or not _CATEGORY.fullmatch(seller_id):
         raise CatalogUnavailable
@@ -155,19 +172,9 @@ def read_catalog(*, key: str, seller_id: str, category_id: str | None = None) ->
         if isinstance(data, Tree):
             _validate_tree(data)
         else:
-            if (data.category_id != category_id or not _fresh(data.observed_at)
-                    or len({a.key for a in data.attributes}) != len(data.attributes)):
+            if data.category_id != category_id or not _fresh(data.observed_at):
                 raise CatalogUnavailable
-            for item in data.attributes:
-                dep = item.depends_on
-                if not item.name.isprintable() or any(not opt.value.isprintable() for opt in item.allowed_values):
-                    raise CatalogUnavailable
-                if item.input_kind == "single_select" and (
-                    not item.allowed_values or len({v.value for v in item.allowed_values}) != len(item.allowed_values)
-                    or item.control_type is None or item.units or dep.parent_key is not None
-                    or dep.parent_values or dep.show_condition is not None
-                ):
-                    raise CatalogUnavailable
+            _validate_schema_fields(data)
         return data.model_dump(exclude={"seller_id"})
     except (httpx.HTTPError, ValidationError, ValueError):
         raise CatalogUnavailable from None
