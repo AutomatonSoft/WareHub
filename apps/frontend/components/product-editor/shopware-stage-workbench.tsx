@@ -14,6 +14,11 @@ type Original = {
   metaTitle?: string; metaDescription?: string; keywords?: string;
 };
 
+type LegacyEvidence = { jfsku: string; plain_copy: string; short_copy: string;
+  legacy_url_key: string; source_ean_field: string; is_sofort: boolean | null;
+  price_basis: string; price_filter: string;
+  legacy_unit_id: number | null; legacy_reference_unit_id: number | null; legacy_package_count: number | null };
+
 type Gate = {
   csrf_token: string;
   mapped: Record<string, string>;
@@ -25,6 +30,7 @@ type Gate = {
     selected_storefronts: string[]; categories: string[];
     ordered_media: Array<{ id: string; media_id: string }>; cover_id: string;
     tax_rate: string; delivery_min: number; delivery_max: number; delivery_unit: string;
+    unit_code: string; purchase_unit: string; reference_unit: string; initial_stock: 1;
   };
   localized?: { article: string };
   toggle?: { kind: "single" | "sofort"; article: string; ean: string; mode: string; phase: string };
@@ -44,18 +50,29 @@ function pilotPath(site: string) {
 
 async function serverJson<T>(url: string, options?: Parameters<typeof apiFetch>[1]): Promise<T> {
   const response = await apiFetch(url, options);
-  const result = await response.json() as T & { code?: string };
-  if (!response.ok) throw new Error(result.code || "Shopware Stage request was not confirmed");
+  const result = await response.json() as T & { code?: string; fields?: string[] };
+  if (!response.ok) {
+    const reason = result.code || "Shopware Stage request was not confirmed";
+    throw new Error(result.fields?.length ? `${reason}: ${result.fields.join(", ")}` : reason);
+  }
   return result;
 }
 
-export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?: string; original: Partial<Original> }) {
+export function ShopwareStageWorkbench({ initialSite, original, legacyEvidence }: {
+  initialSite?: string; original: Partial<Original>; legacyEvidence: LegacyEvidence;
+}) {
   const allowed = sites.filter(optedInShopwareStageSite);
   const [site, setSite] = useState(initialSite && allowed.includes(initialSite) ? initialSite : allowed[0] ?? "");
-  const [input, setInput] = useState<Original>({ ...empty, ...original });
+  const [input, setInput] = useState<Original>({
+    ...empty, ...original,
+    ...(legacyEvidence.price_basis === "netto" ? { net: original.gross || "", gross: "" } : {}),
+  });
   const [gate, setGate] = useState<Gate>();
   const [selected, setSelected] = useState<string[]>([]);
   const [kid, setKid] = useState("");
+  const [uvpGross, setUvpGross] = useState("");
+  const [uvpNet, setUvpNet] = useState("");
+  const [uvpLink, setUvpLink] = useState<"" | "linked" | "independent">("");
   const [priceLink, setPriceLink] = useState<"" | "linked" | "independent">("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -68,7 +85,8 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
     const next = await serverJson<Gate>(`${pilotPath(site)}&shopware_preview=1`);
     setGate(next);
     if (next.create?.selected_storefronts.length) setSelected(next.create.selected_storefronts);
-    if (next.create) setInput(previous => ({ ...previous, article: next.create!.article, ean: next.create!.ean }));
+    if (next.create) setInput(previous => ({ ...previous, article: next.create!.article, ean: next.create!.ean,
+      manufacturer_number: `JVM${next.create!.ean}`, stock: String(next.create!.initial_stock) }));
     return next;
   }
 
@@ -112,12 +130,14 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
 
   function submitOriginal(reconcile: boolean) {
     void run(async () => {
-      if (!gate?.create || !selected.length || !/^\d+$/.test(input.stock) || !input.gross || !input.net || !priceLink) {
-        throw new Error("Enter explicit stock, original gross/net price and select storefronts");
+      if (!gate?.create || !selected.length || !input.gross || !input.net || !priceLink || !uvpGross || !uvpNet || !uvpLink) {
+        throw new Error("Enter the original price and legacy UVP in the base currency, and select storefronts");
       }
       const scalar = {
         article: input.article, ean: input.ean, manufacturer_number: input.manufacturer_number,
-        name: input.name, description: input.description, stock: Number(input.stock),
+        name: input.name, description: input.description, stock: gate.create.initial_stock,
+        legacy_uvp: { gross: uvpGross, net: uvpNet, linked: uvpLink === "linked" },
+        legacy_source_evidence: legacyEvidence,
         gross: input.gross, net: input.net, linked: priceLink === "linked", storefronts: selected.slice().sort(),
         ...(input.metaTitle ? { metaTitle: input.metaTitle } : {}),
         ...(input.metaDescription ? { metaDescription: input.metaDescription } : {}),
@@ -160,6 +180,10 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
   return <section className="mt-3 grid gap-3 rounded-xl border p-4">
     <h3 className="font-semibold">SITE JV · Shopware Stage</h3>
     <p>One original product and price. Shopware handles storefront translations and currency conversion.</p>
+    {([legacyEvidence.jfsku, legacyEvidence.plain_copy, legacyEvidence.short_copy,
+      legacyEvidence.legacy_url_key].some(value => value.trim()) || legacyEvidence.is_sofort === true
+      || legacyEvidence.price_filter !== "default") ?
+      <p role="note">This source has legacy fields that need an approved preservation mapping before CREATE.</p> : null}
     <label>Base workbench site{" "}
       <select value={site} disabled={busy} onChange={event => {
         setSite(event.target.value); setGate(undefined); setSelected([]); setSnapshot(undefined);
@@ -177,7 +201,8 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
       <fieldset className="grid gap-2 sm:grid-cols-2" disabled={busy || gate.create.phase === "completed"}>
         <legend>Original card</legend>
         {field("article", "Article number")}{field("ean", "EAN")}
-        {field("manufacturer_number", "Manufacturer article number")}{field("stock", "Stock")}
+        <p>Manufacturer article number: JVM{gate.create.ean}</p>
+        <p>Initial stock: 1 (legacy create behavior, not ongoing physical inventory)</p>
         {field("gross", "Original gross price")}{field("net", "Original net price")}
         <label>Original price relation
           <select value={priceLink} onChange={event => setPriceLink(event.target.value as typeof priceLink)}>
@@ -186,9 +211,22 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
             <option value="independent">Gross and net independently specified</option>
           </select>
         </label>
+        <label>Legacy UVP gross (base currency)
+          <Input value={uvpGross} onChange={event => setUvpGross(event.target.value)} />
+        </label>
+        <label>Legacy UVP net (base currency)
+          <Input value={uvpNet} onChange={event => setUvpNet(event.target.value)} />
+        </label>
+        <label>Legacy UVP relation
+          <select value={uvpLink} onChange={event => setUvpLink(event.target.value as typeof uvpLink)}>
+            <option value="">Choose approved UVP setup</option>
+            <option value="linked">Gross/net linked by tax</option>
+            <option value="independent">Gross/net independently specified</option>
+          </select>
+        </label>
         {field("name", "Original title")}{field("metaTitle", "SEO title")}{field("metaDescription", "SEO description")}
         {field("keywords", "Keywords")}
-        <label className="grid gap-1 sm:col-span-2">Original plain-text description
+        <label className="grid gap-1 sm:col-span-2">Original description (safe formatting is preserved)
           <Textarea value={input.description} onChange={event => setInput(prev => ({ ...prev, description: event.target.value }))} />
         </label>
       </fieldset>
@@ -201,7 +239,8 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
         </label>)}
       </fieldset>
       <p>{gate.create.categories.length} approved categories · {gate.create.ordered_media.length} staged image links ·
-        tax {gate.create.tax_rate}% · delivery {gate.create.delivery_min}–{gate.create.delivery_max} {gate.create.delivery_unit}</p>
+        tax {gate.create.tax_rate}% · delivery {gate.create.delivery_min}–{gate.create.delivery_max} {gate.create.delivery_unit} ·
+        unit {gate.create.unit_code} · amount {gate.create.purchase_unit}, reference {gate.create.reference_unit}</p>
       <ul>{Object.entries(gate.create.association_states).map(([step, state]) => <li key={step}>{step}: {state}</li>)}</ul>
       {gate.create.phase === "not_started" ? (
         <Button type="button" disabled={busy || !selected.length}
@@ -220,7 +259,7 @@ export function ShopwareStageWorkbench({ initialSite, original }: { initialSite?
       <p>Update the original language only. Existing Shopware translations remain untouched.</p>
       {field("name", "Original title")}{field("metaTitle", "SEO title")}
       {field("metaDescription", "SEO description")}{field("keywords", "Keywords")}
-      <Textarea aria-label="Original plain-text description" value={input.description} disabled={busy}
+      <Textarea aria-label="Original description (safe formatting is preserved)" value={input.description} disabled={busy}
         onChange={event => setInput(prev => ({ ...prev, description: event.target.value }))} />
       <Button type="button" disabled={busy || !input.name.trim() || !input.description.trim()}
         onClick={() => void run(async () => {

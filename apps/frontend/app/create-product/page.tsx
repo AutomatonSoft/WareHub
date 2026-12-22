@@ -3012,6 +3012,16 @@ export default function CreateProductPage() {
               article: jvArtikelnr, ean: asTrimmedString(controller.kidContext?.mainEanJv || sourcePayload.ean),
               name: jvName, description: jvDescription, gross: jvPrice, metaTitle: jvMetaTitle,
               metaDescription: jvMetaDescription, keywords: jvMetaKeyword,
+            }} legacyEvidence={{
+              jfsku: asTrimmedString(sourcePayload.source_sku ?? sourceJvFields.jfsku),
+              plain_copy: jvBezeichnung, short_copy: jvShortDescriptionReal || jvKurzbeschreibung,
+              legacy_url_key: jvUrlKey, source_ean_field: asTrimmedString(sourcePayload.source_ean_field ?? sourceJvFields.ean),
+              is_sofort: jvIsSofort,
+              price_basis: asTrimmedString(sourceJvFields.preisbasis) || "brutto",
+              price_filter: asTrimmedString(sourceJvFields.preisfilter) || "default",
+              legacy_unit_id: asIntegerOrUndefined(sourceJvFields.einheitid) ?? 6,
+              legacy_reference_unit_id: asIntegerOrUndefined(sourceJvFields.grundeinheit) ?? 6,
+              legacy_package_count: 1,
             }} />
             <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
               <JvCreateProductPanel

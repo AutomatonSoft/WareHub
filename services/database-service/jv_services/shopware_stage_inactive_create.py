@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 from .shopware_identity import SiteTarget, _valid_id
 from .shopware_payload import ApprovedPrice, LocalizedContent
-from .shopware_stage_localized import LocalizedPilot, _write_access_token, parse_plain_content
+from .shopware_stage_localized import LocalizedPilot, _write_access_token, parse_original_content
 from .shopware_stage_read import Resource, ShopwareStageReader, StageReadCredentials, StageReadError, _STAGE_HOST, _TIMEOUT_SECONDS, _exchange, _search_request
 from .shopware_stage_targets import read_stage_site_targets
 
@@ -19,6 +19,7 @@ _DEFERRED = ("categories", "main_categories", "media_and_cover", "channel_visibi
 _FIELDS = ("id", "productNumber", "ean", "active", "taxId", "manufacturerId", "manufacturerNumber",
            "deliveryTimeId", "stock", "price", "name", "description")
 _SEO_FIELDS = ("metaTitle", "metaDescription", "keywords")
+_UNIT_FIELDS = ("unitId", "purchaseUnit", "referenceUnit")
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,33 @@ class ScalarCreateMappings:
                 or type(self.delivery_min) is not int or type(self.delivery_max) is not int
                 or not 0 <= self.delivery_min <= self.delivery_max or self.delivery_unit not in ("hour", "day", "week", "month", "year")):
             raise ValueError("Exact product-wide tax, manufacturer and delivery bindings required")
+
+
+@dataclass(frozen=True)
+class ApprovedLegacyMeasure:
+    unit_id: str
+    unit_code: str
+    legacy_unit_id: int
+    legacy_reference_unit_id: int
+    legacy_package_count: int
+    purchase_unit: Decimal
+    reference_unit: Decimal
+
+    def fields(self) -> dict:
+        if (not _valid_id(self.unit_id) or not isinstance(self.unit_code, str) or not self.unit_code.strip()
+                or any(type(item) is not int or item < 1 for item in (
+                    self.legacy_unit_id, self.legacy_reference_unit_id, self.legacy_package_count,
+                ))
+                or not all(isinstance(value, Decimal) and value.is_finite() and 0 < value <= 10**9
+                           for value in (self.purchase_unit, self.reference_unit))
+                or self.purchase_unit != self.legacy_package_count):
+            raise ValueError("Exact approved legacy unit and reference quantity mapping required")
+        return {"unitId": self.unit_id, "purchaseUnit": self.purchase_unit, "referenceUnit": self.reference_unit}
+
+
+def _check_linked_tax(price: ApprovedPrice, rate: Decimal) -> None:
+    if price.linked and abs(price.gross - price.net * (1 + rate / Decimal(100))) > Decimal("0.01"):
+        raise ValueError("Linked original price does not match the approved tax rate")
 
 
 @dataclass(frozen=True)
@@ -79,22 +107,28 @@ def _exact_json(value: object) -> str:
 def build_inactive_scalar_body(
     *, pilot: LocalizedPilot, target: SiteTarget, mappings: ScalarCreateMappings,
     manufacturer_number: str, price: ApprovedPrice, stock: int, content: LocalizedContent,
+    measure: ApprovedLegacyMeasure, legacy_uvp: ApprovedPrice,
 ) -> dict:
     if (
         target.instance_key != "shopware-stage-jv" or
         (target.sales_channel_id, target.language_id, target.currency_id) !=
         (pilot.sales_channel_id, pilot.language_id, pilot.currency_id)
-        or not _validate_ean(pilot.ean) or type(stock) is not int or not 0 <= stock <= (2**31 - 1)
-        or not isinstance(manufacturer_number, str) or not 0 < len(manufacturer_number) <= 64
-        or manufacturer_number.strip() != manufacturer_number or not manufacturer_number.isprintable()
+        or not _validate_ean(pilot.ean) or type(stock) is not int or stock != 1
+        or manufacturer_number != "JVM" + pilot.ean
     ):
         raise ValueError("Exact approved product, source target and explicit scalar inputs required")
-    text = parse_plain_content(content.fields())
+    text = parse_original_content(content.fields())
+    base = price.fields(target.currency_id)
+    reference = legacy_uvp.fields(target.currency_id)
+    _check_linked_tax(price, mappings.expected_tax_rate)
+    _check_linked_tax(legacy_uvp, mappings.expected_tax_rate)
+    if reference["gross"] <= base["gross"] or reference["net"] <= base["net"]:
+        raise ValueError("Legacy UVP is not a verified higher reference price in the base currency")
     return {
         "id": pilot.product_id, "productNumber": pilot.article, "ean": pilot.ean, "active": False,
         "taxId": mappings.tax_id, "manufacturerId": mappings.manufacturer_id,
         "manufacturerNumber": manufacturer_number, "deliveryTimeId": mappings.delivery_time_id,
-        "stock": stock, "price": [price.fields(target.currency_id)], **text.fields(),
+        "stock": stock, "price": [{**base, "listPrice": reference}], **measure.fields(), **text.fields(),
     }
 
 
@@ -125,7 +159,7 @@ def _exact_product_http(pilot: LocalizedPilot, bearer: str, *, payload: bytes | 
             headers.update({"Content-Type": "application/json", "sw-skip-trigger-flow": "1"})
             conn.request("POST", "/api/product", body=payload, headers=headers)
         else:
-            projection = urlencode([("includes[product][]", name) for name in (*_FIELDS, *_SEO_FIELDS)])
+            projection = urlencode([("includes[product][]", name) for name in (*_FIELDS, *_SEO_FIELDS, *_UNIT_FIELDS)])
             conn.request("GET", f"/api/product/{pilot.product_id}?{projection}", headers=headers)
         with conn.getresponse() as response:
             if payload is not None and response.status in (200, 204):
@@ -152,7 +186,7 @@ def _exact_product_http(pilot: LocalizedPilot, bearer: str, *, payload: bytes | 
 def verified_scalar_readback(expected: dict, actual: object, *, visibility_total: int) -> bool:
     if (
         not isinstance(actual, dict) or actual.get("active") is not False
-        or type(actual.get("stock")) is not int or not set(_FIELDS) <= set(expected) <= set(_FIELDS) | set(_SEO_FIELDS)
+        or type(actual.get("stock")) is not int or not (set(_FIELDS) | set(_UNIT_FIELDS)) <= set(expected) <= (set(_FIELDS) | set(_UNIT_FIELDS) | set(_SEO_FIELDS))
         or type(visibility_total) is not int or visibility_total != 0
     ):
         return False
@@ -162,7 +196,13 @@ def verified_scalar_readback(expected: dict, actual: object, *, visibility_total
     actual_price = {key: rows[0].get(key) for key in ("currencyId", "gross", "net", "linked")}
     if any(type(actual_price[key]) not in (int, Decimal) for key in ("gross", "net")) or type(actual_price["linked"]) is not bool:
         return False
+    ref = rows[0].get("listPrice")
+    if not isinstance(ref, dict) or any(type(ref.get(key)) not in (int, Decimal) for key in ("gross", "net")) or type(ref.get("linked")) is not bool:
+        return False
+    actual_price["listPrice"] = {key: ref.get(key) for key in ("gross", "net", "linked")}
+    actual_price["listPrice"]["currencyId"] = ref.get("currencyId", actual_price["currencyId"])
     return (actual_price == expected["price"][0]
+            and all(type(actual.get(key)) in (int, Decimal) for key in ("purchaseUnit", "referenceUnit"))
             and all(actual.get(key) == expected[key] for key in expected if key != "price"))
 
 
@@ -196,7 +236,7 @@ class ShopwareStageInactiveScalarCreator:
         self, *, pilot: LocalizedPilot, mappings: ScalarCreateMappings, read_credential: StageReadCredentials,
         write_credential: StageReadCredentials, manufacturer_number: str, price: ApprovedPrice,
         stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
-        storefront_keys: tuple[str, ...],
+        storefront_keys: tuple[str, ...], measure: ApprovedLegacyMeasure, legacy_uvp: ApprovedPrice,
     ) -> InactiveScalarCreateResult:
         if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                    for value in (approved_policy_digest, approved_recipe_digest)):
@@ -211,13 +251,17 @@ class ShopwareStageInactiveScalarCreator:
             raise StageReadError("shopware_scalar_locale_currency_mismatch")
         expected = build_inactive_scalar_body(
             pilot=pilot, target=chosen.binding.target, mappings=mappings, manufacturer_number=manufacturer_number,
-            price=price, stock=stock, content=content,
+            price=price, stock=stock, content=content, measure=measure, legacy_uvp=legacy_uvp,
         )
         payload = _exact_json(expected).encode("utf-8")
         bearer = _write_access_token(write_credential)
         for resource, item in ((Resource.TAX, mappings.tax_id), (Resource.MANUFACTURER, mappings.manufacturer_id),
-                               (Resource.DELIVERY_TIME, mappings.delivery_time_id)):
+                               (Resource.DELIVERY_TIME, mappings.delivery_time_id), (Resource.UNIT, measure.unit_id)):
             reference = reader._detail_with_bearer(bearer, resource, item)
+            if resource is Resource.MANUFACTURER and reference.get("name") != "JVMOEBEL":
+                raise StageReadError("shopware_legacy_manufacturer_mismatch")
+            if resource is Resource.UNIT and reference.get("shortCode") != measure.unit_code:
+                raise StageReadError("shopware_approved_unit_code_mismatch")
             if resource is Resource.TAX:
                 rate = reference.get("taxRate")
                 if type(rate) not in (int, float) or Decimal(str(rate)) != mappings.expected_tax_rate:
@@ -272,7 +316,7 @@ def _terminal(records, *, state: str, response: dict | None = None, error: str =
 def reconcile_inactive_scalar(
     *, pilot: LocalizedPilot, read_credential: StageReadCredentials, mappings: ScalarCreateMappings,
     manufacturer_number: str, price: ApprovedPrice, stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
-    storefront_keys: tuple[str, ...],
+    storefront_keys: tuple[str, ...], measure: ApprovedLegacyMeasure, legacy_uvp: ApprovedPrice,
 ) -> InactiveScalarCreateResult:
     """Only exact current Stage evidence may resolve an ambiguous durable claim."""
     from django.db import transaction
@@ -294,7 +338,7 @@ def reconcile_inactive_scalar(
         raise StageReadError("shopware_scalar_locale_currency_mismatch")
     expected = build_inactive_scalar_body(
         pilot=pilot, target=target.binding.target, mappings=mappings, manufacturer_number=manufacturer_number,
-        price=price, stock=stock, content=content,
+        price=price, stock=stock, content=content, measure=measure, legacy_uvp=legacy_uvp,
     )
     digest = hashlib.sha256(_exact_json(expected).encode("utf-8")).hexdigest()
     if any(record.request_hash != digest or record.response_payload.get("owner_policy_digest") != approved_policy_digest

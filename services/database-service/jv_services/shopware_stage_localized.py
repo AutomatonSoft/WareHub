@@ -7,6 +7,7 @@ import ssl
 from urllib.parse import urlencode
 
 from .shopware_identity import ProductIdentity, _valid_id
+from .shopware_original_html import require_safe_original_description
 from .shopware_payload import LocalizedContent, ProductEvidence, ProductPacket, build_localized_patch
 from .shopware_stage_read import (
     Resource, ShopwareStageReader, StageReadCredentials, StageReadError, _BEARER,
@@ -48,7 +49,7 @@ class LocalizedPilot:
             raise ValueError("The exact localized pilot binding is not approved")
 
 
-def parse_plain_content(value: object) -> LocalizedContent:
+def parse_original_content(value: object) -> LocalizedContent:
     required = {"name", "description"}
     seo = {"metaTitle": "meta_title", "metaDescription": "meta_description", "keywords": "keywords"}
     if not isinstance(value, dict) or not required <= set(value) <= required | set(seo):
@@ -56,10 +57,10 @@ def parse_plain_content(value: object) -> LocalizedContent:
     name, description = value["name"], value["description"]
     if (
         not isinstance(name, str) or not 0 < len(name) <= 255 or not name.strip()
-        or not isinstance(description, str) or not 0 < len(description) <= 20000 or not description.strip()
-        or any(character in name + description for character in "<>\x00")
+        or any(character in name for character in "<>\x00")
     ):
-        raise ValueError("Explicit plain-text title and description required")
+        raise ValueError("Explicit original title required")
+    require_safe_original_description(description)
     optional = {}
     for source, destination in seo.items():
         if source in value:
@@ -98,7 +99,7 @@ def _localized_body(packet: ProductPacket, pilot: LocalizedPilot) -> bytes:
         or packet.target.language_id != pilot.language_id
     ):
         raise StageReadError("shopware_localized_target_mismatch")
-    content = parse_plain_content(packet.fields)
+    content = parse_original_content(packet.fields)
     return json.dumps(content.fields(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 

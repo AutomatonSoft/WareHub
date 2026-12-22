@@ -262,3 +262,12 @@ stops the flow. A paused verified phase can be resumed without creating
 another product. This is not a background worker or a permission to flip
 active. The storefront chooser displays target currency only as metadata;
 currency differences do not create or require additional local price rows.
+
+See [the audited Cosmoshop outbound matrix](SITE_JV_COSMOS_OUTBOUND_MATRIX.md)
+for the distinction between what is actually sent and what stays in WareHub.
+The current candidate additionally preserves safe original rich HTML, the
+actual initial stock of one (not ongoing inventory), exact JVMOEBEL/JVM+EAN,
+owner-mapped units/reference amount, and explicit same-base-currency legacy
+UVP as a nested reference price. No per-country content or FX is generated.
+Populated JF SKU/brief copy/legacy SEO slug/Sofort and non-default price
+controls without equivalence now stop the Stage attempt rather than disappear.

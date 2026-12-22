@@ -10,7 +10,7 @@ from django.db import IntegrityError, transaction
 from rest_framework.response import Response
 
 from database.models import IdempotencyRecord
-from .shopware_stage_localized import LocalizedPilot, ShopwareStageLocalizedWriter, parse_plain_content
+from .shopware_stage_localized import LocalizedPilot, ShopwareStageLocalizedWriter, parse_original_content
 from .shopware_stage_pilot_auth import stage_admin_with_csrf
 from .shopware_stage_read import ShopwareStageReader, StageReadCredentials, StageReadError
 from .source_config import jv_site_catalog
@@ -39,7 +39,7 @@ def apply_shopware_localized_pilot(request, ean: str) -> Response:
     try:
         if set(body) != {"shopware_localized"}:
             raise ValueError
-        content = parse_plain_content(body["shopware_localized"])
+        content = parse_original_content(body["shopware_localized"])
     except (TypeError, ValueError):
         return Response({"code": "shopware_localized_fields_only"}, status=422)
     try:

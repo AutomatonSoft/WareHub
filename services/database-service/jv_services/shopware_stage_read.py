@@ -28,6 +28,7 @@ class Resource(str, Enum):
     SALES_CHANNEL_DOMAIN = "sales-channel-domain"
     LANGUAGE = "language"
     LOCALE = "locale"
+    UNIT = "unit"
     TAX = "tax"
     CURRENCY = "currency"
     MANUFACTURER = "product-manufacturer"
@@ -48,6 +49,7 @@ _FIELDS = MappingProxyType({
     Resource.SALES_CHANNEL_DOMAIN: ("id", "url", "salesChannelId", "languageId", "currencyId"),
     Resource.LANGUAGE: ("id", "name", "localeId", "parentId"),
     Resource.LOCALE: ("id", "code", "name", "territory"),
+    Resource.UNIT: ("id", "name", "shortCode"),
     Resource.TAX: ("id", "name", "taxRate"),
     Resource.CURRENCY: ("id", "isoCode", "factor", "name"),
     Resource.MANUFACTURER: ("id", "name"),

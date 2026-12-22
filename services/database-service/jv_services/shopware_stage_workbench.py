@@ -33,7 +33,7 @@ def preview_shopware_workbench(request):
     result = {"site": site, "mapped": MAPPED, "unmapped": UNMAPPED, "activation_automatically_allowed": False}
     try:
         if mode == "shopware-pinned-create":
-            pilot, refs, fingerprint, raw_recipe, _, _, bindings = load_create_pilot()
+            pilot, refs, fingerprint, raw_recipe, _, _, measure, bindings = load_create_pilot()
             recipe_digest = approved_payload_hash({**bindings, "completion": raw_recipe})
             if site == pilot.site_key:
                 scalar = IdempotencyRecord.objects.filter(
@@ -66,6 +66,8 @@ def preview_shopware_workbench(request):
                     "cover_id": recipe.cover_id, "tax_id": refs.tax_id, "tax_rate": str(refs.expected_tax_rate),
                     "manufacturer_id": refs.manufacturer_id, "delivery_id": refs.delivery_time_id,
                     "delivery_min": refs.delivery_min, "delivery_max": refs.delivery_max, "delivery_unit": refs.delivery_unit,
+                    "unit_code": measure.unit_code, "purchase_unit": str(measure.purchase_unit),
+                    "reference_unit": str(measure.reference_unit), "initial_stock": 1,
                 }
         if mode == "shopware-localized-pilot":
             raw = os.getenv("JV_SHOPWARE_STAGE_LOCALIZED_PILOT", "")

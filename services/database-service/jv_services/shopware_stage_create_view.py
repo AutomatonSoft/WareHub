@@ -9,8 +9,9 @@ import re
 from rest_framework.response import Response
 
 from .shopware_payload import ApprovedPrice
-from .shopware_stage_inactive_create import ScalarCreateMappings, ShopwareStageInactiveScalarCreator, reconcile_inactive_scalar
-from .shopware_stage_localized import LocalizedPilot, parse_plain_content
+from .shopware_field_coverage import review_unmapped_transmitted_fields
+from .shopware_stage_inactive_create import ApprovedLegacyMeasure, ScalarCreateMappings, ShopwareStageInactiveScalarCreator, reconcile_inactive_scalar
+from .shopware_stage_localized import LocalizedPilot, parse_original_content
 from .shopware_stage_localized_view import _credentials, _unique_fields
 from .shopware_stage_pilot_auth import stage_admin_with_csrf
 from .shopware_stage_read import ShopwareStageReader, StageReadError
@@ -38,7 +39,7 @@ def load_create_pilot():
     if not raw or len(raw) > 30000:
         raise ValueError("No owner-pinned CREATE policy")
     config = json.loads(raw, object_pairs_hook=_unique_fields)
-    if not isinstance(config, dict) or set(config) != {"pilot", "mappings", "request_sha256", "completion"}:
+    if not isinstance(config, dict) or set(config) != {"pilot", "mappings", "measure", "request_sha256", "completion"}:
         raise ValueError("Incomplete owner-pinned CREATE policy")
     if not isinstance(config["request_sha256"], str) or not _DIGEST.fullmatch(config["request_sha256"]):
         raise ValueError("Missing exact owner-approved payload fingerprint")
@@ -48,12 +49,17 @@ def load_create_pilot():
     fields = dict(config["mappings"])
     fields["expected_tax_rate"] = _decimal(fields.get("expected_tax_rate"))
     refs = ScalarCreateMappings(**fields)
+    units = dict(config["measure"])
+    units["purchase_unit"] = _decimal(units.get("purchase_unit"))
+    units["reference_unit"] = _decimal(units.get("reference_unit"))
+    measure = ApprovedLegacyMeasure(**units)
+    measure.fields()
     read = _credentials("JV_SHOPWARE_STAGE_READ")
     write = _credentials("JV_SHOPWARE_STAGE_WRITE")
     if not all((read.client_id, read.client_secret, write.client_id, write.client_secret)) or read.client_id == write.client_id:
         raise ValueError("Separate Stage integration identities required")
-    return pilot, refs, config["request_sha256"], config["completion"], read, write, {
-        "pilot": config["pilot"], "mappings": config["mappings"],
+    return pilot, refs, config["request_sha256"], config["completion"], read, write, measure, {
+        "pilot": config["pilot"], "mappings": config["mappings"], "measure": config["measure"],
     }
 
 
@@ -63,7 +69,7 @@ def apply_pinned_shopware_create(request) -> Response:
     if not stage_admin_with_csrf(request):
         return Response({"code": "shopware_pinned_create_admin_origin_csrf_required"}, status=403)
     try:
-        pilot, refs, fingerprint, completion, read, write, approved_bindings = load_create_pilot()
+        pilot, refs, fingerprint, completion, read, write, measure, approved_bindings = load_create_pilot()
         from .shopware_stage_completion_recipe import parse_completion_recipe
         recipe = parse_completion_recipe(completion, pilot=pilot)
         enabled_sites = {item["site_key"] for item in jv_site_catalog(lambda key: key)}
@@ -97,7 +103,7 @@ def apply_pinned_shopware_create(request) -> Response:
     reconcile = "shopware_reconcile_scalar" in payload
     source = payload["shopware_reconcile_scalar" if reconcile else "shopware_inactive_create"]
     try:
-        required = {"article", "ean", "manufacturer_number", "name", "description", "stock", "gross", "net", "linked", "storefronts"}
+        required = {"article", "ean", "manufacturer_number", "name", "description", "stock", "gross", "net", "linked", "storefronts", "legacy_uvp", "legacy_source_evidence"}
         seo = {"metaTitle", "metaDescription", "keywords"}
         if not isinstance(source, dict) or not required <= set(source) <= required | seo:
             raise ValueError
@@ -108,12 +114,22 @@ def apply_pinned_shopware_create(request) -> Response:
             approved_payload_hash({**approved_bindings, "scalar": source, "completion": completion}), fingerprint,
         ):
             return Response({"code": "shopware_create_body_not_owner_approved"}, status=403)
-        content = parse_plain_content({key: source[key] for key in ({"name", "description"} | seo) if key in source})
+        blockers = review_unmapped_transmitted_fields(
+            source["legacy_source_evidence"], original_ean=pilot.ean,
+            approved_legacy_units=(measure.legacy_unit_id, measure.legacy_reference_unit_id, measure.legacy_package_count),
+        )
+        if blockers:
+            return Response({"code": "shopware_legacy_transmitted_fields_unmapped", "fields": list(blockers)}, status=422)
+        content = parse_original_content({key: source[key] for key in ({"name", "description"} | seo) if key in source})
         price = ApprovedPrice(_decimal(source["gross"]), _decimal(source["net"]), source["linked"])
+        uvp = source["legacy_uvp"]
+        if not isinstance(uvp, dict) or set(uvp) != {"gross", "net", "linked"}:
+            raise ValueError("Explicit original UVP evidence required")
+        reference = ApprovedPrice(_decimal(uvp["gross"]), _decimal(uvp["net"]), uvp["linked"])
         inputs = dict(pilot=pilot, mappings=refs, read_credential=read,
                       manufacturer_number=source["manufacturer_number"], price=price, stock=source["stock"],
                       content=content, approved_policy_digest=fingerprint, approved_recipe_digest=recipe_digest,
-                      storefront_keys=recipe.selected_keys)
+                      storefront_keys=recipe.selected_keys, measure=measure, legacy_uvp=reference)
         if not reconcile:
             selected = set(recipe.selected_keys)
             selected_bindings = {entry.key: entry for entry in recipe.storefronts if entry.key in selected}
