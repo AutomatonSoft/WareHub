@@ -10,7 +10,9 @@ from .shopware_stage_read import Resource, StageReadError, _STAGE_HOST, _TIMEOUT
 def scoped_request(path, *, method, pilot, bearer, language, payload=None):
     product = f"/api/product/{pilot.product_id}"
     allowed = ((method == "PATCH" and path == product and isinstance(payload, dict)
-                and set(payload) in ({"categories"}, {"media"}, {"coverId"}, {"name", "description"}))
+                and (set(payload) in ({"categories"}, {"media"}, {"coverId"})
+                     or {"name", "description"} <= set(payload)
+                     <= {"name", "description", "metaTitle", "metaDescription", "keywords"}))
                or (method == "POST" and path in ("/api/main-category", "/api/product-visibility")
                    and isinstance(payload, dict) and payload.get("productId") == pilot.product_id)
                or (method == "GET" and payload is None and any(

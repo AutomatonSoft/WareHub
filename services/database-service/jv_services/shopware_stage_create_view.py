@@ -13,7 +13,8 @@ from .shopware_stage_inactive_create import ScalarCreateMappings, ShopwareStageI
 from .shopware_stage_localized import LocalizedPilot, parse_plain_content
 from .shopware_stage_localized_view import _credentials, _unique_fields
 from .shopware_stage_pilot_auth import stage_admin_with_csrf
-from .shopware_stage_read import StageReadError
+from .shopware_stage_read import ShopwareStageReader, StageReadError
+from .shopware_stage_targets import read_stage_site_targets
 from .source_config import jv_site_catalog
 
 
@@ -65,6 +66,9 @@ def apply_pinned_shopware_create(request) -> Response:
         pilot, refs, fingerprint, completion, read, write, approved_bindings = load_create_pilot()
         from .shopware_stage_completion_recipe import parse_completion_recipe
         recipe = parse_completion_recipe(completion, pilot=pilot)
+        enabled_sites = {item["site_key"] for item in jv_site_catalog(lambda key: key)}
+        if any(entry.key not in enabled_sites for entry in recipe.storefronts):
+            raise ValueError("A storefront must be explicitly enabled before use")
         recipe_digest = approved_payload_hash({**approved_bindings, "completion": completion})
     except (TypeError, ValueError, InvalidOperation, StageReadError):
         return Response({"code": "shopware_pinned_create_configuration_required"}, status=503)
@@ -74,7 +78,17 @@ def apply_pinned_shopware_create(request) -> Response:
     if not isinstance(payload, dict):
         return Response({"code": "shopware_pinned_create_fields_unresolved"}, status=422)
     if set(payload) == {"shopware_complete_step"}:
+        from database.models import IdempotencyRecord
         from .shopware_stage_completion import complete_shopware_stage_step
+        from .shopware_stage_completion_recipe import parse_completion_recipe
+        record = IdempotencyRecord.objects.filter(scope="shopware.stage.jv.inactive.scalar.once",
+                                                   idem_key=f"product:{pilot.product_id}", state="completed").first()
+        try:
+            if record is None or not record.response_payload.get("storefront_keys"):
+                raise ValueError
+            recipe = parse_completion_recipe(completion, pilot=pilot, selected_keys=record.response_payload["storefront_keys"])
+        except ValueError:
+            return Response({"code": "shopware_storefront_selection_not_verified"}, status=409)
         return complete_shopware_stage_step(requested=payload["shopware_complete_step"], recipe=recipe,
                                            pilot=pilot, read=read, write=write, approved_fingerprint=fingerprint,
                                            approved_recipe_digest=recipe_digest)
@@ -83,17 +97,35 @@ def apply_pinned_shopware_create(request) -> Response:
     reconcile = "shopware_reconcile_scalar" in payload
     source = payload["shopware_reconcile_scalar" if reconcile else "shopware_inactive_create"]
     try:
-        if not isinstance(source, dict) or set(source) != {"article", "ean", "manufacturer_number", "name", "description", "stock", "gross", "net", "linked"}:
+        required = {"article", "ean", "manufacturer_number", "name", "description", "stock", "gross", "net", "linked", "storefronts"}
+        seo = {"metaTitle", "metaDescription", "keywords"}
+        if not isinstance(source, dict) or not required <= set(source) <= required | seo:
             raise ValueError
+        from .shopware_stage_completion_recipe import parse_completion_recipe
+        recipe = parse_completion_recipe(completion, pilot=pilot, selected_keys=source["storefronts"])
+        source = source | {"storefronts": list(recipe.selected_keys)}
         if source["article"] != pilot.article or source["ean"] != pilot.ean or not hmac.compare_digest(
             approved_payload_hash({**approved_bindings, "scalar": source, "completion": completion}), fingerprint,
         ):
             return Response({"code": "shopware_create_body_not_owner_approved"}, status=403)
-        content = parse_plain_content({"name": source["name"], "description": source["description"]})
+        content = parse_plain_content({key: source[key] for key in ({"name", "description"} | seo) if key in source})
         price = ApprovedPrice(_decimal(source["gross"]), _decimal(source["net"]), source["linked"])
         inputs = dict(pilot=pilot, mappings=refs, read_credential=read,
                       manufacturer_number=source["manufacturer_number"], price=price, stock=source["stock"],
-                      content=content, approved_policy_digest=fingerprint, approved_recipe_digest=recipe_digest)
+                      content=content, approved_policy_digest=fingerprint, approved_recipe_digest=recipe_digest,
+                      storefront_keys=recipe.selected_keys)
+        if not reconcile:
+            selected = set(recipe.selected_keys)
+            selected_bindings = {entry.key: entry for entry in recipe.storefronts if entry.key in selected}
+            verified = read_stage_site_targets(ShopwareStageReader(read, enabled=True),
+                                               {key: entry.domain for key, entry in selected_bindings.items()})
+            for item in verified:
+                approved = selected_bindings[item.binding.site_key]
+                if (item.binding.target.sales_channel_id, item.binding.target.currency_id, item.currency_code) != (
+                    approved.channel_id, approved.currency_id, approved.currency,
+                ):
+                    raise StageReadError("shopware_selected_storefront_binding_unverified")
+            # A channel currency may differ from the base price currency. No FX or extra price rows here.
         result = (reconcile_inactive_scalar(**inputs) if reconcile else
                   ShopwareStageInactiveScalarCreator(app_env="stage", enabled=True).create_once(
                       write_credential=write, **inputs,

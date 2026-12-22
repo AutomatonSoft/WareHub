@@ -55,6 +55,14 @@ class JVDeliveryOptionsAPIView(_ForcedSiteMixin, _BaseJVDeliveryOptionsAPIView):
 class JVProductCreateAndPushAPIView(_ForcedSiteMixin, _BaseJVProductCreateAndPushAPIView):
     forced_site = ImportedProduct.Site.JV
 
+    def get(self, request):
+        if request.query_params.get("shopware_preview") != "1":
+            from rest_framework.response import Response
+            return Response({"code": "shopware_preview_not_requested"}, status=405)
+        from .shopware_stage_workbench import preview_shopware_workbench
+
+        return preview_shopware_workbench(request)
+
     def post(self, request, *args, **kwargs):
         if isinstance(request.data, dict) and (
             any(marker in request.data for marker in ("shopware_inactive_create", "shopware_complete_step", "shopware_reconcile_scalar"))

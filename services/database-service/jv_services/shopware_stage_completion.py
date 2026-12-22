@@ -18,7 +18,7 @@ _SCALAR = "shopware.stage.jv.inactive.scalar.once"
 _PHASE = "shopware.stage.jv.inactive.completion.once"
 
 
-def _scalar_rows(pilot, expected, recipe_digest, *, locked=False):
+def _scalar_rows(pilot, expected, recipe_digest, storefront_keys, *, locked=False):
     rows = IdempotencyRecord.objects.filter(
         scope=_SCALAR, state="completed", idem_key__in=[
             f"product:{pilot.product_id}", f"article:{pilot.article.casefold()}", f"ean:{pilot.ean.zfill(14)}",
@@ -29,6 +29,7 @@ def _scalar_rows(pilot, expected, recipe_digest, *, locked=False):
     selected = list(rows)
     if len(selected) != 3 or any(item.response_payload.get("owner_policy_digest") != expected
                                  or item.response_payload.get("owner_recipe_digest") != recipe_digest
+                                 or item.response_payload.get("storefront_keys") != list(storefront_keys)
                                  for item in selected):
         raise StageReadError("shopware_exact_scalar_confirmation_required")
     return selected
@@ -44,7 +45,7 @@ def complete_shopware_stage_step(*, requested, recipe, pilot, read, write, appro
     prior = {prefix + step for step in recipe.steps[:recipe.steps.index(requested)]}
     row = None
     try:
-        _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest)
+        _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest, recipe.selected_keys)
         if IdempotencyRecord.objects.filter(scope=_PHASE, idem_key=phase_key).exists():
             raise StageReadError("shopware_completion_step_already_claimed")
         verified = set(IdempotencyRecord.objects.filter(
@@ -63,7 +64,7 @@ def complete_shopware_stage_step(*, requested, recipe, pilot, read, write, appro
         method, path, body, language, verify = packet_and_readback(requested, reader, bearer, pilot, recipe)
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
         with transaction.atomic(durable=True):
-            _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest, locked=True)
+            _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest, recipe.selected_keys, locked=True)
             row = IdempotencyRecord.objects.create(
                 scope=_PHASE, idem_key=phase_key, request_hash=digest, state="processing",
                 expires_at=datetime(9999, 1, 1, tzinfo=UTC),
@@ -78,16 +79,15 @@ def complete_shopware_stage_step(*, requested, recipe, pilot, read, write, appro
             )
             if changed != 1:
                 raise StageReadError("shopware_completion_claim_changed")
-            for item in _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest, locked=True):
+            for item in _scalar_rows(pilot, approved_fingerprint, approved_recipe_digest, recipe.selected_keys, locked=True):
                 progress = item.response_payload["association_progress"]
                 progress[requested] = "confirmed"
-                if requested == "cover":
+                if progress.get("ordered_media") == progress.get("cover") == "confirmed":
                     progress["media_and_cover"] = "confirmed"
-                language_steps = [step for step in recipe.steps if step.startswith("language:")]
-                if language_steps and all(progress.get(step) == "confirmed" for step in language_steps):
-                    progress["additional_locales"] = "confirmed"
-                if not language_steps:
-                    progress["additional_locales"] = "not_requested"
+                if all(progress.get(f"main_category:{channel.channel_id}") == "confirmed" for channel in recipe.channels):
+                    progress["main_categories"] = "confirmed"
+                if all(progress.get(f"visibility:{channel.channel_id}") == "confirmed" for channel in recipe.channels):
+                    progress["channel_visibility"] = "confirmed"
                 item.response_payload["phase"] = ("inactive_recipe_verified" if all(
                     progress.get(step) == "confirmed" for step in recipe.steps
                 ) else "inactive_associations_in_progress")

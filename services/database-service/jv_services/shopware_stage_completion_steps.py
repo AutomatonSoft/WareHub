@@ -1,9 +1,7 @@
 """One bounded additive association packet at a time; no product activation."""
-from dataclasses import replace
 
 from .shopware_identity import _valid_id
 from .shopware_stage_completion_transport import read_links, scoped_request, verify_channel_aliases
-from .shopware_stage_inactive_create import _exact_product_http
 from .shopware_stage_read import Resource, StageReadError
 from .shopware_stage_targets import read_stage_site_targets
 
@@ -41,15 +39,16 @@ def packet_and_readback(step, reader, bearer, pilot, recipe):
         return "PATCH", product_path, patch, language, (
             lambda: set(current_inactive(reader, pilot, bearer).get("categoryIds") or ()) == expected
         )
-    if step == "main_category":
-        if recipe.main_category_id not in (before.get("categoryIds") or []):
+    if step.startswith("main_category:"):
+        channel = next(entry for entry in recipe.channels if step == f"main_category:{entry.channel_id}")
+        if channel.main_category_id not in (before.get("categoryIds") or []):
             raise StageReadError("shopware_main_category_not_assigned")
         prior = links(Resource.MAIN_CATEGORY)
-        if any(row.get("salesChannelId") == pilot.sales_channel_id for row in prior):
+        if any(row.get("salesChannelId") == channel.channel_id for row in prior):
             raise StageReadError("shopware_existing_main_category_requires_review")
-        assert_new("main-category", recipe.main_id)
-        expected = {"id": recipe.main_id, "productId": pilot.product_id,
-                    "categoryId": recipe.main_category_id, "salesChannelId": pilot.sales_channel_id}
+        assert_new("main-category", channel.main_id)
+        expected = {"id": channel.main_id, "productId": pilot.product_id,
+                    "categoryId": channel.main_category_id, "salesChannelId": channel.channel_id}
         return "POST", "/api/main-category", expected, language, (
             lambda: {row["id"]: row for row in links(Resource.MAIN_CATEGORY)}
             == {row["id"]: row for row in [*prior, expected]}
@@ -75,33 +74,24 @@ def packet_and_readback(step, reader, bearer, pilot, recipe):
         return "PATCH", product_path, {"coverId": recipe.cover_id}, language, (
             lambda: current_inactive(reader, pilot, bearer).get("coverId") == recipe.cover_id
         )
-    if step.startswith("language:"):
-        language, locale, domain, fields = next(row for row in recipe.locales if step == f"language:{row[0]}")
-        exact, = read_stage_site_targets(reader, {pilot.site_key: domain})
-        if (exact.binding.target.sales_channel_id, exact.binding.target.language_id,
-                exact.binding.target.currency_id, exact.locale_code, exact.currency_code) != (
-            pilot.sales_channel_id, language, pilot.currency_id, locale, pilot.currency_code,
+    if step.startswith("visibility:"):
+        from dataclasses import replace
+        channel = next(entry for entry in recipe.channels if step == f"visibility:{entry.channel_id}")
+        exact, = read_stage_site_targets(reader, {channel.key: channel.domain})
+        if (exact.binding.target.sales_channel_id, exact.binding.target.currency_id, exact.currency_code) != (
+            channel.channel_id, channel.currency_id, channel.currency,
         ):
-            raise StageReadError("shopware_translation_binding_unverified")
-        translated = replace(pilot, language_id=language, locale_code=locale, domain=domain)
-        raw = _exact_product_http(translated, bearer)
-        if not isinstance(raw, dict) or raw.get("id") != pilot.product_id or any(
-            raw.get(key) not in (None, value) for key, value in fields.items()
-        ):
-            raise StageReadError("shopware_existing_translated_text_requires_review")
-
-        def verify():
-            after = _exact_product_http(translated, bearer)
-            return (isinstance(after, dict) and after.get("id") == pilot.product_id
-                    and all(after.get(key) == value for key, value in fields.items()))
-
-        return "PATCH", product_path, fields, language, verify
-    if step == "channel_visibility":
-        verify_channel_aliases(reader, pilot, bearer, recipe.channel_domains)
-        if links(Resource.VISIBILITY):
+            raise StageReadError("shopware_selected_storefront_binding_unverified")
+        verify_channel_aliases(reader, replace(pilot, sales_channel_id=channel.channel_id), bearer, channel.channel_domains)
+        prior = links(Resource.VISIBILITY)
+        allowed = {entry.channel_id for entry in recipe.channels}
+        if any(row.get("salesChannelId") not in allowed or row.get("salesChannelId") == channel.channel_id for row in prior):
             raise StageReadError("shopware_existing_visibility_requires_review")
-        assert_new("product-visibility", recipe.visibility_id)
-        expected = {"id": recipe.visibility_id, "productId": pilot.product_id,
-                    "salesChannelId": pilot.sales_channel_id, "visibility": recipe.visibility}
-        return "POST", "/api/product-visibility", expected, language, lambda: links(Resource.VISIBILITY) == [expected]
+        assert_new("product-visibility", channel.visibility_id)
+        expected = {"id": channel.visibility_id, "productId": pilot.product_id,
+                    "salesChannelId": channel.channel_id, "visibility": channel.visibility}
+        return "POST", "/api/product-visibility", expected, language, (
+            lambda: {row["id"]: row for row in links(Resource.VISIBILITY)}
+            == {row["id"]: row for row in [*prior, expected]}
+        )
     raise StageReadError("shopware_completion_step_unknown")

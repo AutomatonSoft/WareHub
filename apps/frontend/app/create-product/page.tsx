@@ -1,5 +1,7 @@
 "use client";
 
+import { optedInShopwareStageSite, ShopwareStageWorkbench } from "../../components/product-editor/shopware-stage-workbench";
+
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -2465,6 +2467,11 @@ export default function CreateProductPage() {
 
     const validationErrors: string[] = [];
     const targetSites = JV_RUBRIC_SITE_TABS.filter((site) => targetSiteKeys.includes(site.key));
+    if (targetSites.some((site) => optedInShopwareStageSite(site.key))) {
+      showToast("Use the Shopware Stage workbench for those JV storefronts. No legacy FTP upload or job was started.", "error");
+      return;
+    }
+
     for (const site of targetSites) {
       const {
         rubricIds: selectedRubrics,
@@ -3001,6 +3008,11 @@ export default function CreateProductPage() {
 
         {activeTab === "jv" ? (
           <div className="mt-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4">
+            <ShopwareStageWorkbench key={jvArtikelnr || "new-jv"} original={{
+              article: jvArtikelnr, ean: asTrimmedString(controller.kidContext?.mainEanJv || sourcePayload.ean),
+              name: jvName, description: jvDescription, gross: jvPrice, metaTitle: jvMetaTitle,
+              metaDescription: jvMetaDescription, keywords: jvMetaKeyword,
+            }} />
             <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
               <JvCreateProductPanel
                 fields={{ name: jvName, urlKey: jvUrlKey, artikelnr: jvArtikelnr, price: jvPrice, evp: jvEvp, bezeichnung: jvBezeichnung, kurzbeschreibung: jvKurzbeschreibung, shortDescriptionReal: jvShortDescriptionReal, metaTitle: jvMetaTitle, metaDescription: jvMetaDescription, metaKeyword: jvMetaKeyword, description: jvDescription, isActive: jvIsActive, isSofort: jvIsSofort }}

@@ -30,7 +30,7 @@ def test_pure_body_is_explicitly_inactive_and_price_exact():
     assert '"gross":76.989' in serialized and '"net":64.70' in serialized
     assert not ({"categories", "media", "coverId", "mainCategories", "translations", "visibilities"} & body.keys())
     assert set(InactiveScalarCreateResult(PILOT.product_id).deferred) == {
-        "categories", "main_category", "media_and_cover", "additional_locales", "channel_visibility",
+        "categories", "main_categories", "media_and_cover", "channel_visibility",
     }
     readback = json.loads(serialized, parse_float=Decimal)
     assert verified_scalar_readback(body, readback, visibility_total=0)
@@ -62,3 +62,18 @@ def test_no_overbroad_or_ambiguous_pricing_and_ean():
 def test_executable_creator_defaults_disabled(app_env, enabled):
     with pytest.raises(StageReadError, match="shopware_inactive_scalar_create_disabled"):
         ShopwareStageInactiveScalarCreator(app_env=app_env, enabled=enabled)
+
+
+def test_one_original_currency_price_and_exact_seo_readback():
+    from jv_services.shopware_stage_localized import parse_plain_content
+    original = parse_plain_content({
+        "name": "Original", "description": "Original text", "metaTitle": "SEO",
+        "metaDescription": "Summary", "keywords": "a,b",
+    })
+    payload = build_inactive_scalar_body(**(ARGS | {"content": original}))
+    assert len(payload["price"]) == 1 and payload["price"][0]["currencyId"] == TARGET.currency_id
+    assert "translations" not in payload and "visibilities" not in payload
+    result = json.loads(_exact_json(payload), parse_float=Decimal)
+    assert verified_scalar_readback(payload, result, visibility_total=0)
+    result.pop("metaTitle")
+    assert not verified_scalar_readback(payload, result, visibility_total=0)

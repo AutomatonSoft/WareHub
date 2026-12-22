@@ -218,3 +218,47 @@ the exact read/payload contract with authorized Stage data and define manual
 reconciliation/rollback. Full editor support for native product reads,
 additional legacy fields and coordinated cutover remain separate. No blanket
 provider substitution or rewiring of other marketplaces was performed.
+
+## Owner-approved direction: one original card and base price, selected storefronts
+
+This direction supersedes any earlier notes about per-country translations,
+extra locale completion, multiple country product copies, or converting
+amounts in WareHub. Create Product and Product Editor expose a gated Stage
+workbench and native status/UUID readback. Before legacy FTP or queue calls,
+the browser blocks selections containing opted-in sites; server-side legacy
+fences remain separately required before rollout. Stage mode is off by default.
+
+The workbench sends one owner-pinned scalar product revision containing only
+the original-language content/SEO and one original currency price. The
+chosen storefront keys are stored with the exact owner-approved request.
+Candidates are resolved to explicit Shopware channel IDs, aliases of one
+channel must agree and collapse to one assignment, and an unselected channel
+is never modified. Selected channel display currencies can differ from the
+base currency. WareHub neither converts the price nor writes additional
+price rows. Shopware owns translation and price conversion; an original
+localized field update does not overwrite other languages or price overrides.
+Category and ordered media belong to the one product; scoped main category
+and visibility are separate non-activating phases per selected channel.
+
+The workbench shows explicit scope, category/delivery/media references, the
+pending/verified/unknown gates, and separate one-site status actions (including
+Sofort with exact linked KID). It never labels association/readback as buyer
+publication. Its coverage manifest audits SITE JV Create Product fields:
+article/EAN, original gross+net/base currency, quantity, tax/manufacturer,
+exact delivery, original name/description/SEO, categories/main category,
+existing media/order/cover and selected storefront visibility have proven
+mappings. Legacy SKU markers, alternate short-copy formats, legacy SEO URL
+migration, stock/availability semantics, volume/unit and display rules,
+privileged specials/UVP, property/variant data and new image ingestion remain
+explicitly unresolved. Sending the wide historical payload to the pilot is
+rejected; the narrowed operation cannot silently present itself as full
+Cosmoshop field parity. Historical implementation notes above are not new
+authorization or evidence of live writes.
+
+The Stage workbench uses one user-approved action for the original card,
+then progresses the approved channel/association phases in order while each
+prior result is verified. A new product POST is never repeated; uncertainty
+stops the flow. A paused verified phase can be resumed without creating
+another product. This is not a background worker or a permission to flip
+active. The storefront chooser displays target currency only as metadata;
+currency differences do not create or require additional local price rows.

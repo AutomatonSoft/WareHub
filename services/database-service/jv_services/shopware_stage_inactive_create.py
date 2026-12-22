@@ -15,9 +15,10 @@ from .shopware_stage_read import Resource, ShopwareStageReader, StageReadCredent
 from .shopware_stage_targets import read_stage_site_targets
 
 
-_DEFERRED = ("categories", "main_category", "media_and_cover", "additional_locales", "channel_visibility")
+_DEFERRED = ("categories", "main_categories", "media_and_cover", "channel_visibility")
 _FIELDS = ("id", "productNumber", "ean", "active", "taxId", "manufacturerId", "manufacturerNumber",
            "deliveryTimeId", "stock", "price", "name", "description")
+_SEO_FIELDS = ("metaTitle", "metaDescription", "keywords")
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,7 @@ def _exact_product_http(pilot: LocalizedPilot, bearer: str, *, payload: bytes | 
             headers.update({"Content-Type": "application/json", "sw-skip-trigger-flow": "1"})
             conn.request("POST", "/api/product", body=payload, headers=headers)
         else:
-            projection = urlencode([("includes[product][]", name) for name in _FIELDS])
+            projection = urlencode([("includes[product][]", name) for name in (*_FIELDS, *_SEO_FIELDS)])
             conn.request("GET", f"/api/product/{pilot.product_id}?{projection}", headers=headers)
         with conn.getresponse() as response:
             if payload is not None and response.status in (200, 204):
@@ -151,7 +152,7 @@ def _exact_product_http(pilot: LocalizedPilot, bearer: str, *, payload: bytes | 
 def verified_scalar_readback(expected: dict, actual: object, *, visibility_total: int) -> bool:
     if (
         not isinstance(actual, dict) or actual.get("active") is not False
-        or type(actual.get("stock")) is not int or set(expected) != set(_FIELDS)
+        or type(actual.get("stock")) is not int or not set(_FIELDS) <= set(expected) <= set(_FIELDS) | set(_SEO_FIELDS)
         or type(visibility_total) is not int or visibility_total != 0
     ):
         return False
@@ -162,10 +163,10 @@ def verified_scalar_readback(expected: dict, actual: object, *, visibility_total
     if any(type(actual_price[key]) not in (int, Decimal) for key in ("gross", "net")) or type(actual_price["linked"]) is not bool:
         return False
     return (actual_price == expected["price"][0]
-            and all(actual.get(key) == expected[key] for key in _FIELDS if key != "price"))
+            and all(actual.get(key) == expected[key] for key in expected if key != "price"))
 
 
-def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: str, approved_recipe_digest: str):
+def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: str, approved_recipe_digest: str, storefront_keys: tuple[str, ...]):
     from datetime import UTC, datetime
     from django.db import IntegrityError, transaction
     from database.models import IdempotencyRecord
@@ -179,7 +180,8 @@ def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: s
             return tuple(IdempotencyRecord.objects.create(
                 scope="shopware.stage.jv.inactive.scalar.once", idem_key=key, request_hash=evidence,
                 state="processing", expires_at=datetime(9999, 1, 1, tzinfo=UTC),
-                response_payload={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest},
+                response_payload={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
+                                  "storefront_keys": list(storefront_keys)},
             ) for key in sorted(keys))
     except IntegrityError:
         raise StageReadError("shopware_inactive_scalar_create_already_claimed") from None
@@ -194,10 +196,13 @@ class ShopwareStageInactiveScalarCreator:
         self, *, pilot: LocalizedPilot, mappings: ScalarCreateMappings, read_credential: StageReadCredentials,
         write_credential: StageReadCredentials, manufacturer_number: str, price: ApprovedPrice,
         stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
+        storefront_keys: tuple[str, ...],
     ) -> InactiveScalarCreateResult:
         if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
                    for value in (approved_policy_digest, approved_recipe_digest)):
             raise StageReadError("shopware_owner_policy_fingerprint_required")
+        if not storefront_keys or len(storefront_keys) != len(set(storefront_keys)):
+            raise StageReadError("shopware_exact_storefront_selection_required")
         if read_credential.client_id == write_credential.client_id:
             raise StageReadError("shopware_separate_write_identity_required")
         reader = ShopwareStageReader(read_credential, enabled=True)
@@ -231,7 +236,7 @@ class ShopwareStageInactiveScalarCreator:
         ):
             raise StageReadError("shopware_inactive_scalar_create_exact_absence_unverified")
         records = _reserve(pilot, payload, approved_policy_digest=approved_policy_digest,
-                           approved_recipe_digest=approved_recipe_digest)
+                           approved_recipe_digest=approved_recipe_digest, storefront_keys=storefront_keys)
         try:
             _exact_product_http(pilot, bearer, payload=payload)
             actual = _exact_product_http(pilot, bearer)
@@ -240,13 +245,14 @@ class ShopwareStageInactiveScalarCreator:
                 raise StageReadError("shopware_scalar_readback_unverified")
         except StageReadError:
             _terminal(records, state="unknown", error="shopware_inactive_scalar_outcome_unknown",
-                      response={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest})
+                      response={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
+                                "storefront_keys": list(storefront_keys)})
             raise StageReadError("shopware_inactive_scalar_outcome_unknown") from None
         _terminal(records, state="completed", response={
             "phase": "inactive_scalar_confirmed", "product_id": pilot.product_id,
             "association_progress": dict.fromkeys(_DEFERRED, "pending"),
-            "owner_policy_digest": approved_policy_digest,
-            "activation_allowed": False,
+            "owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
+            "storefront_keys": list(storefront_keys), "activation_allowed": False,
         })
         return InactiveScalarCreateResult(pilot.product_id)
 
@@ -266,6 +272,7 @@ def _terminal(records, *, state: str, response: dict | None = None, error: str =
 def reconcile_inactive_scalar(
     *, pilot: LocalizedPilot, read_credential: StageReadCredentials, mappings: ScalarCreateMappings,
     manufacturer_number: str, price: ApprovedPrice, stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
+    storefront_keys: tuple[str, ...],
 ) -> InactiveScalarCreateResult:
     """Only exact current Stage evidence may resolve an ambiguous durable claim."""
     from django.db import transaction
@@ -292,6 +299,7 @@ def reconcile_inactive_scalar(
     digest = hashlib.sha256(_exact_json(expected).encode("utf-8")).hexdigest()
     if any(record.request_hash != digest or record.response_payload.get("owner_policy_digest") != approved_policy_digest
            or record.response_payload.get("owner_recipe_digest") != approved_recipe_digest
+           or record.response_payload.get("storefront_keys") != list(storefront_keys)
            for record in current):
         raise StageReadError("shopware_scalar_reconciliation_fingerprint_mismatch")
     bearer = reader._token()
@@ -309,7 +317,7 @@ def reconcile_inactive_scalar(
             "phase": "inactive_scalar_confirmed", "product_id": pilot.product_id,
             "association_progress": dict.fromkeys(_DEFERRED, "pending"),
             "owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
-            "activation_allowed": False,
+            "storefront_keys": list(storefront_keys), "activation_allowed": False,
         })
         if changed != 3:
             raise StageReadError("shopware_scalar_reconciliation_claim_changed")

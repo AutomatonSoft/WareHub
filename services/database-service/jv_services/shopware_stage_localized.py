@@ -49,7 +49,9 @@ class LocalizedPilot:
 
 
 def parse_plain_content(value: object) -> LocalizedContent:
-    if not isinstance(value, dict) or set(value) != {"name", "description"}:
+    required = {"name", "description"}
+    seo = {"metaTitle": "meta_title", "metaDescription": "meta_description", "keywords": "keywords"}
+    if not isinstance(value, dict) or not required <= set(value) <= required | set(seo):
         raise ValueError("Only title and description are allowed in this pilot")
     name, description = value["name"], value["description"]
     if (
@@ -58,7 +60,15 @@ def parse_plain_content(value: object) -> LocalizedContent:
         or any(character in name + description for character in "<>\x00")
     ):
         raise ValueError("Explicit plain-text title and description required")
-    return LocalizedContent(name.strip(), description)
+    optional = {}
+    for source, destination in seo.items():
+        if source in value:
+            raw = value[source]
+            limit = 255 if source != "keywords" else 2000
+            if not isinstance(raw, str) or len(raw) > limit or any(ch in raw for ch in "<>\x00"):
+                raise ValueError("Exact plain-text SEO field required")
+            optional[destination] = raw
+    return LocalizedContent(name.strip(), description, **optional)
 
 
 def _localized_packet(pilot: LocalizedPilot, target, product: dict, visibility: dict, content: LocalizedContent) -> ProductPacket:
