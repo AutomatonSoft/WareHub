@@ -7,12 +7,12 @@ import ts from "typescript";
 const proxySource = readFileSync(new URL("../app/api/v1/orchestrator/[...path]/route.ts", import.meta.url), "utf8");
 const proxyCode = ts.transpileModule(proxySource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 
-function loadProxy(fetch) {
+function loadProxy(fetch, env = {}) {
   class NextResponse extends Response {
     static json(body, init) { return new NextResponse(JSON.stringify(body), init); }
   }
   const exports = {};
-  runInNewContext(proxyCode, { exports, fetch, Buffer, Response, require: (name) => {
+  runInNewContext(proxyCode, { exports, fetch, Buffer, Response, process: { env }, require: (name) => {
     if (name === "next/server") return { NextResponse };
     if (name.endsWith("/request-id")) return { createRequestId: () => "test-request" };
     if (name.endsWith("/upstream-base")) return {
@@ -59,6 +59,29 @@ test("TEMUFLOW requires a verified actor for queue submission and status polling
   );
   assert.equal(read.status, 401);
   assert.equal(write.status, 401);
+});
+
+test("TEMUFLOW real UI is Stage-only and off unless explicitly enabled", async () => {
+  for (const [env, expected] of [
+    [{}, false],
+    [{ APP_ENV: "stage" }, false],
+    [{ APP_ENV: "prod", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1" }, false],
+    [{ APP_ENV: "stage", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1" }, true],
+  ]) {
+    let upstreamCalls = 0;
+    const proxy = loadProxy(async () => { upstreamCalls += 1; throw new Error("No upstream expected"); }, env);
+    const nextUrl = { search: "" };
+    const params = (...path) => ({ params: Promise.resolve({ path }) });
+    const mode = await proxy.GET({ method: "GET", headers: new Headers(), nextUrl }, params("temuflow", "pending-ui-mode"));
+    assert.deepEqual(await mode.json(), { enabled: expected });
+    assert.equal(mode.headers.get("cache-control"), "no-store");
+
+    const legacy = await proxy.POST({ method: "POST", headers: new Headers(), nextUrl, arrayBuffer: async () => new ArrayBuffer(0) }, params("temuflow", "42", "jobs"));
+    assert.equal(legacy.status, expected ? 503 : 401);
+    const pending = await proxy.POST({ method: "POST", headers: new Headers({ "x-warehub-actor-login": "forged" }), nextUrl, arrayBuffer: async () => new ArrayBuffer(0) }, params("temuflow", "42", "pending-intake"));
+    assert.equal(pending.status, env.APP_ENV === "stage" ? 401 : 503);
+    assert.equal(upstreamCalls, 0);
+  }
 });
 
 test("history labels a submission without claiming the listing is live and displays its EAN", () => {

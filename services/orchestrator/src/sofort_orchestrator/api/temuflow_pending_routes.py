@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field
 
 from ..application.temuflow_pending_admission import PendingIntakeAdmission, PendingIntakePolicy
-from ..domain.temuflow import ContractModel, TemuflowDraft
+from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft
 from ..infra.http_client import HttpClient, RetryExhaustedError
 from ..infra.settings import settings
 from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
@@ -79,6 +79,8 @@ def _inventory(http: HttpClient, kid: int) -> dict:
 @router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake", include_in_schema=False)
 def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request, response: Response):
     policy = _read_configured_policy()
+    if not isinstance(body.draft.fulfillment, SplitFulfillment):
+        raise HTTPException(422, "TEMUFLOW_SPLIT_FULFILLMENT_REQUIRED")
     http = HttpClient(4, 0)
     try:
         try:

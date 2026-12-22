@@ -4,7 +4,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
 
 
 TemuflowOperation = Literal["create", "update", "set_source_price", "set_stock"]
@@ -18,18 +18,50 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Fulfillment(ContractModel):
+DayType = Literal["business", "calendar"]
+
+
+class _FulfillmentDays(ContractModel):
     market: Literal["DE"] = "DE"
     handling_days: Days
     transit_min_days: Days
     transit_max_days: Days
-    day_type: Literal["business", "calendar"]
 
     @model_validator(mode="after")
     def validate_transit(self):
         if self.transit_min_days > self.transit_max_days:
             raise ValueError("Minimum transit days must not exceed maximum")
         return self
+
+
+class Fulfillment(_FulfillmentDays):
+    day_type: DayType
+
+
+class SplitFulfillment(_FulfillmentDays):
+    handling_day_type: DayType
+    transit_day_type: DayType
+    availability_type: Literal["in_stock", "made_to_order"] | None = None
+
+    @field_validator("availability_type")
+    @classmethod
+    def reject_null_availability(cls, value):
+        if value is None:
+            raise ValueError("Omit an unspecified availability type")
+        return value
+
+
+_FULFILLMENT = TypeAdapter(Fulfillment | SplitFulfillment)
+
+
+def record_only_delivery_contract(body: dict) -> str:
+    terms = _FULFILLMENT.validate_python(body["product"]["fulfillment"])
+    if isinstance(terms, SplitFulfillment):
+        if terms.availability_type != "in_stock":
+            raise ValueError("WareHub record-only intake requires in-stock terms for contract 1.5")
+        return "1.5.0"
+    return "1.4.0"
+
 
 
 class SourcePrice(ContractModel):
@@ -69,7 +101,7 @@ class TemuflowDraft(ContractModel):
     attributes: list[Attribute] | None = Field(default=None, max_length=200)
     images: list[Annotated[str, StringConstraints(max_length=2000)]] | None = Field(default=None, max_length=50)
     source_price: SourcePrice | None = None
-    fulfillment: Fulfillment | None = None
+    fulfillment: Fulfillment | SplitFulfillment | None = None
     country_of_origin: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
     dimensions_mm: Dimensions | None = None
     weight_g: PositiveInt | None = None
@@ -107,6 +139,17 @@ def valid_gtin(value: str) -> bool:
         return False
     checksum = sum(int(digit) * (1 if index % 2 == 0 else 3) for index, digit in enumerate(reversed(value)))
     return checksum % 10 == 0
+
+
+def stock_only_warehub_intake(draft: TemuflowDraft) -> TemuflowDraft:
+    terms = draft.fulfillment
+    if not isinstance(terms, SplitFulfillment):
+        return draft
+    if terms.availability_type == "made_to_order":
+        raise ValueError("WareHub intake does not accept made-to-order products")
+    if terms.availability_type is None:
+        return draft.model_copy(update={"fulfillment": terms.model_copy(update={"availability_type": "in_stock"})})
+    return draft
 
 
 def product_identity(namespace: str, kid_id: int) -> str:
@@ -163,7 +206,7 @@ def publication_status(product: dict) -> dict:
     publication = product.get("publication") or {}
     payload = product.get("payload")
     try:
-        fulfillment = Fulfillment.model_validate(payload.get("fulfillment")).model_dump() if isinstance(payload, dict) else None
+        fulfillment = _FULFILLMENT.validate_python(payload.get("fulfillment")).model_dump(exclude_none=True) if isinstance(payload, dict) else None
     except ValidationError:
         fulfillment = None
     preparation = publication.get("preparation") or {}

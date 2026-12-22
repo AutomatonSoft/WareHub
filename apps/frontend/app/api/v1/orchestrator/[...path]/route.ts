@@ -80,8 +80,17 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
       ? undefined
       : Buffer.from(await request.arrayBuffer());
 
+  const normalizedPath = normalizeOrchestratorPath(pathPart);
+  const realTemuflowUi = process.env.APP_ENV === "stage" && process.env.TEMUFLOW_REAL_PENDING_UI_ENABLED === "1";
+  if (request.method === "GET" && normalizedPath === "temuflow/pending-ui-mode") {
+    return NextResponse.json({ enabled: realTemuflowUi }, { headers: { "cache-control": "no-store" } });
+  }
+  if (realTemuflowUi && /^temuflow\/[1-9][0-9]*(?:\/jobs)?$/.test(normalizedPath)) {
+    return NextResponse.json({ code: "TEMUFLOW_LEGACY_UI_DISABLED" }, { status: 503 });
+  }
+
   const pendingPath = request.method === "POST"
-    && /^temuflow\/[1-9][0-9]*\/pending-intake$/.test(normalizeOrchestratorPath(pathPart));
+    && /^temuflow\/[1-9][0-9]*\/pending-intake$/.test(normalizedPath);
   if (pendingPath) {
     if (process.env.APP_ENV !== "stage") {
       return NextResponse.json({ code: "temuflow_pending_disabled" }, { status: 503 });

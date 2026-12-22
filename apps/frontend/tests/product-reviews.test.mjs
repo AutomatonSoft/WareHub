@@ -64,7 +64,7 @@ test("review snapshot reads require a verified session at the proxy", async () =
     "next/server": { NextResponse: Response },
     "../../../../../lib/api/request-id": { createRequestId: () => "request-id" },
     "../../../../../lib/api/upstream-base": { resolveBackendApiBaseCandidates: () => ["http://backend/api/v1"], resolveOrchestratorApiBaseCandidates: () => ["http://orchestrator/api/v1"] },
-  }, { fetch: async (url, init) => { requests.push({ url, init }); return Response.json(url.endsWith("/auth/me") ? { login: "verified", first_name: "Test" } : { items: [] }); } });
+  }, { process: { env: {} }, fetch: async (url, init) => { requests.push({ url, init }); return Response.json(url.endsWith("/auth/me") ? { login: "verified", first_name: "Test" } : { items: [] }); } });
   const params = { params: Promise.resolve({ path: ["reviews"] }) };
   const unauthenticated = await route.GET({ method: "GET", headers: new Headers(), nextUrl: { search: "" } }, params);
   assert.equal(unauthenticated.status, 401);
