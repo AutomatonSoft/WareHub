@@ -1,0 +1,151 @@
+name: Read pinned Stage OTTO category taxonomy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-deploy
+  cancel-in-progress: false
+
+jobs:
+  taxonomy:
+    if: github.repository == 'AutomatonSoft/WareHub' && github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.WAREHUB_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 2
+    environment: stage
+    steps:
+      - name: Read three pinned Stage taxonomy records
+        shell: bash
+        env:
+          STAGE_SSH_HOST: ${{ vars.STAGE_SSH_HOST }}
+          STAGE_SSH_USER: ${{ vars.STAGE_SSH_USER }}
+          STAGE_SSH_PORT: ${{ vars.STAGE_SSH_PORT }}
+          STAGE_DEPLOY_PATH: ${{ vars.STAGE_DEPLOY_PATH }}
+          STAGE_SSH_KNOWN_HOSTS: ${{ secrets.STAGE_SSH_KNOWN_HOSTS }}
+          STAGE_SSH_KEY_SECRET: ${{ secrets.STAGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
+             "$STAGE_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ &&
+             "$STAGE_SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ &&
+             "$STAGE_SSH_PORT" =~ ^[0-9]{1,5}$ &&
+             -n "$STAGE_SSH_KNOWN_HOSTS" && -n "$STAGE_SSH_KEY_SECRET" ]] ||
+            fail configuration_unavailable
+          (( 10#$STAGE_SSH_PORT >= 1 && 10#$STAGE_SSH_PORT <= 65535 )) ||
+            fail configuration_unavailable
+          umask 077
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          printf '%s\n' "$STAGE_SSH_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$key_dir/key"
+          unset STAGE_SSH_KEY_SECRET STAGE_SSH_KNOWN_HOSTS
+
+          result="" rc=0
+          result="$(timeout 35s ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=8 \
+            -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -i "$key_dir/key" -p "$STAGE_SSH_PORT" -- "$STAGE_SSH_USER@$STAGE_SSH_HOST" \
+            'bash --noprofile --norc -s' 2>/dev/null <<'REMOTE'
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          cd /opt/warehub/stage || fail stage_mismatch
+          exec 9</opt/warehub/.stage-deploy.lock
+          flock -sn 9 || fail stage_busy
+          state=.deploy-state.env
+          read_state() {
+            awk -F= -v key="$1" '$1 == key {n++; value=substr($0, index($0, "=")+1)}
+                END {if (n == 1 && value != "") print value; else exit 1}' "$state"
+          }
+          [[ "$(read_state SOURCE_COMMIT_SHA)" == 831f4d1ba78791541e49bff19d856efdbe8d8a5e ]] || fail stage_mismatch
+          runtime() {
+            local role="$1" expected="$2" id image
+            id="$(docker ps --filter label=com.docker.compose.project=warehub-stage \
+              --filter "label=com.docker.compose.service=$role" --format '{{.ID}}')"
+            [[ "$id" =~ ^[a-f0-9]{12}$ && -n "$expected" ]] || return 1
+            image="$(docker inspect --format '{{.Config.Image}}' "$id")"
+            [[ "$image" == "$expected" ]] || return 1
+            printf '%s' "$id"
+          }
+          services="$(runtime services "$(read_state SERVICES_REF)")" || fail stage_mismatch
+          mongodb="$(runtime mongodb mongo:8.0)" || fail stage_mismatch
+          [[ "$services" != "$mongodb" ]] || fail stage_mismatch
+          docker exec -i "$services" python -B - <<'PY'
+          import json
+          import os
+          import re
+
+          from pymongo import MongoClient, ReadPreference
+          from pymongo.errors import PyMongoError
+
+          ids = ("35995", "35962", "36023")
+          fields = ("id", "categoryId", "parent", "parentId", "parentCategoryId",
+                    "isLeaf", "group", "groupId", "groupName", "categoryGroup", "categoryGroupId")
+          projection = {"_id": 1, "name": 1, **{"raw." + key: 1 for key in fields}}
+
+          def fail(code):
+              print(f"status={code}")
+              raise SystemExit(1)
+
+          prefix = "OTTO_CATEGORY_CACHE_MONGO_"
+          user = os.environ.get(prefix + "USERNAME", "")
+          password = os.environ.get(prefix + "PASSWORD", "")
+          database = os.environ.get(prefix + "DATABASE", "warehub")
+          if (os.environ.get("APP_ENV") != "stage"
+                  or os.environ.get(prefix + "HOST") != "mongodb"
+                  or os.environ.get(prefix + "PORT") != "27017"
+                  or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", database)
+                  or database in {"admin", "config", "local"} or not user or not password):
+              fail("configuration_unavailable")
+
+          def scalar(value):
+              if value is None or type(value) is bool:
+                  return value
+              if type(value) is int and 0 <= value <= 10**12:
+                  return value
+              if (type(value) is str and 0 < len(value) <= 160 and value.isprintable()
+                      and not value.startswith("::")):
+                  return value
+              # Never emit unknown structured fields or their contents.
+              return "[unprojected type]"
+
+          try:
+              # Do not instantiate OttoCategoryCache: its constructor creates an index.
+              with MongoClient(
+                  "mongodb", 27017, username=user, password=password, authSource="admin",
+                  directConnection=True, retryReads=False, retryWrites=False,
+                  serverSelectionTimeoutMS=4000, connectTimeoutMS=3000,
+                  socketTimeoutMS=4000, read_preference=ReadPreference.PRIMARY,
+              ) as client:
+                  rows = list(client[database]["otto_categories"].find(
+                      {"_id": {"$in": list(ids)}}, projection, limit=len(ids), max_time_ms=2000,
+                  ))
+          except (PyMongoError, ValueError):
+              fail("unverified_taxonomy")
+          if any(type(row.get("_id")) is not str or row["_id"] not in ids for row in rows):
+              fail("invalid_taxonomy")
+          result = []
+          for row in sorted(rows, key=lambda item: item["_id"]):
+              raw = row.get("raw")
+              result.append({"_id": row["_id"], "name": scalar(row.get("name")),
+                             "raw": {key: scalar(raw[key]) for key in fields if key in raw}
+                             if type(raw) is dict else {}})
+          found = {row["_id"] for row in result}
+          print("status=ok " + json.dumps(
+              {"found": result, "missing": [key for key in ids if key not in found]},
+              ensure_ascii=True, separators=(",", ":"),
+          ))
+          PY
+          REMOTE
+          )" || rc=$?
+          if (( rc == 0 && ${#result} <= 16000 )) && [[ "$result" == "status=ok {"* && "$result" != *$'\n'* && "$result" != *$'\r'* ]]; then
+            printf '%s\n' "$result"
+          elif [[ "$result" =~ ^status=(stage_mismatch|stage_busy|configuration_unavailable|invalid_taxonomy|unverified_taxonomy)$ ]]; then
+            printf '%s\n' "$result"
+            exit 1
+          else
+            fail read_unavailable
+          fi
