@@ -95,7 +95,8 @@ def exclude_temu_allocated_pool_items(queryset):
     return queryset.exclude(Q(temu_bare_ean__regex=r'^(?:[0-9]{8}|[0-9]{12,14})$') & Q(Exists(allocations)))
 
 
-def assert_ean_available(ean, *, kid_id=None, using='default', all_gtin_aliases=False):
+def observe_ean_availability(ean, *, kid_id=None, using='default', all_gtin_aliases=False):
+    """Snapshot-only check, never a reservation; caller cannot rely on its result for writes."""
     from .models import Ean
 
     value = normalized_ean(ean)
@@ -108,11 +109,18 @@ def assert_ean_available(ean, *, kid_id=None, using='default', all_gtin_aliases=
         match |= Q(**{f'owned_{field}__in': gtin_aliases(value) if all_gtin_aliases else (value,)})
     if kid_id is not None:
         rows = rows.exclude(kid_id=kid_id)
+    assert_temu_ean_available(value, kid_id=kid_id, using=using)
+    owner = rows.filter(match).values('kid_id', 'kid__kid_number').order_by('kid_id').first()
+    if owner:
+        raise EanOwnershipConflict(value, owner['kid_id'], owner['kid__kid_number'])
+
+
+def assert_ean_available(ean, *, kid_id=None, using='default', all_gtin_aliases=False):
+    value = normalized_ean(ean)
+    if not value:
+        return
     with serialize_ean_ownership([value], using):
-        assert_temu_ean_available(value, kid_id=kid_id, using=using)
-        owner = rows.filter(match).values('kid_id', 'kid__kid_number').order_by('kid_id').first()
-        if owner:
-            raise EanOwnershipConflict(value, owner['kid_id'], owner['kid__kid_number'])
+        observe_ean_availability(value, kid_id=kid_id, using=using, all_gtin_aliases=all_gtin_aliases)
 
 
 def unassigned_pool_items(queryset):

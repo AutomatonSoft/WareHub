@@ -13,7 +13,8 @@ from pydantic import Field
 
 from ..application.temuflow_intake_entitlement import allows_jv_intake
 from ..application.temuflow_pending_admission import PendingIntakeAdmission, PendingIntakePolicy
-from ..domain.temuflow import ContractModel, SplitFulfillment, TemuAllocatedIdentity, TemuflowDraft, stock_only_warehub_intake, valid_gtin
+from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft, stock_only_warehub_intake, valid_gtin
+from ..infra.temuflow_frozen_submission import PendingFrozenConflict
 from ..infra.http_client import HttpClient, RetryExhaustedError
 from ..infra.settings import settings
 from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
@@ -80,6 +81,8 @@ def _inventory(http: HttpClient, kid: int) -> dict:
 
 @router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake", include_in_schema=False)
 def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request, response: Response):
+    if settings.temuflow_v16_kid_id == str(kid_id):
+        raise HTTPException(409, "TEMUFLOW_V16_REQUIRED_FOR_PINNED_KID")
     policy = _read_configured_policy()
     if settings.temuflow_v16_kid_id:
         raise HTTPException(503, "TEMUFLOW_V16_REQUIRED")
@@ -140,9 +143,34 @@ def allocated_inventory(http: HttpClient, kid: int, *, source_ean: str | None = 
         raise IdentityUnavailable from None
 
 
+def _pending_exists(conn: sqlite3.Connection, seller: str, kid: int) -> bool:
+    # The API writes the frozen submission before the worker claims the
+    # system journal. Either source independently closes this one-shot slot.
+    return conn.execute(
+        "SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=? "
+        "UNION ALL SELECT 1 FROM temuflow_frozen_submission WHERE seller=? AND kid=? LIMIT 1",
+        (seller, kid, seller, kid),
+    ).fetchone() is not None
+
+
+def _authoritative_allocation_eligible(http: HttpClient, kid: int, source_ean: str) -> bool:
+    response = http.request(
+        "GET", f"http://services:8000/internal/temuflow/jv/kids/{kid}/allocation-eligibility/",
+        headers={"X-WareHub-Service-Token": settings.service_auth_token,
+                 "X-WareHub-TEMUFlow-Eligibility-Token": settings.temuflow_jv_eligibility_token,
+                 "Accept": "application/json"},
+        params={"source_ean": source_ean}, timeout_seconds=5, retries=0,
+    )
+    if (response.status_code != 200 or response.headers.get("cache-control") != "no-store"
+            or response.headers.get("content-type", "").partition(";")[0] != "application/json"):
+        return False
+    data = response.json()
+    return isinstance(data, dict) and data == {"eligible": True} and data["eligible"] is True
+
+
 @router.get("/api/v1/orchestrator/temuflow/{kid_id}/pending-eligibility-v1-6", include_in_schema=False)
 def pending_v16_eligibility(kid_id: int, source_ean: str, request: Request, response: Response):
-    """Readiness for a current scoped, already allocated item; this cannot allocate."""
+    """Readiness for the exact pinned slot, free or verified allocated; cannot allocate."""
     response.headers["Cache-Control"] = "no-store"
     if (not settings.temuflow_jv_eligibility_token or not 0 < kid_id < 2**63
             or settings.temuflow_v16_kid_id != str(kid_id)
@@ -158,18 +186,11 @@ def pending_v16_eligibility(kid_id: int, source_ean: str, request: Request, resp
         if not allows_jv_intake(actor, seller=policy.seller, source=policy.source, account=policy.account):
             return {"eligible": False}
         with closing(_open_existing_store(Path(settings.temuflow_pending_store_path), read_only=True)) as conn:
-            if conn.execute("SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=?",
-                            (policy.seller, kid_id)).fetchone():
+            if _pending_exists(conn, policy.seller, kid_id):
                 return {"eligible": False}
-        # No source_ean argument: private GET reads an existing exact owner
-        # allocation; passing it would instead invoke the allocating POST.
-        snapshot = allocated_inventory(http, kid_id)
-        proof = TemuAllocatedIdentity.model_validate(snapshot.get("allocation"))
-        quantity = snapshot.get("available_quantity")
-        eligible = (snapshot.get("kid_id") == kid_id and snapshot.get("account") == "JV"
-                    and proof.source_ean == source_ean and type(quantity) is int and 0 < quantity <= 10_000_000)
-        return {"eligible": bool(eligible)}
-    except (HTTPException, PermissionError, IdentityUnavailable, sqlite3.Error, OSError, ValueError):
+        return {"eligible": _authoritative_allocation_eligible(http, kid_id, source_ean)}
+    except (HTTPException, PermissionError, IdentityUnavailable, sqlite3.Error, OSError, ValueError,
+            httpx.HTTPError, RetryExhaustedError):
         return {"eligible": False}
     finally:
         http.close()
@@ -209,11 +230,7 @@ def submit_allocated_pending_intent(kid_id: int, body: PendingV16Body, request: 
         except (OSError, ValueError, sqlite3.Error):
             raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
         with closing(conn):
-            existing = conn.execute(
-                "SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=?",
-                (policy.seller, kid_id),
-            ).fetchone()
-            if existing:
+            if _pending_exists(conn, policy.seller, kid_id):
                 raise HTTPException(409, "TEMUFLOW_INTAKE_ALREADY_CLAIMED")
             pending = admission.admit(conn, actor=actor, kid=kid_id, selected_ean=body.source_ean,
                                       draft_input=draft.model_dump(exclude_unset=True))
@@ -221,6 +238,8 @@ def submit_allocated_pending_intent(kid_id: int, body: PendingV16Body, request: 
         return {"local_source_revision": pending.source_revision, "temu_ean": snapshot["allocation"]["temu_ean"]}
     except PermissionError:
         raise HTTPException(403, "TEMUFLOW_INTAKE_NOT_AUTHORIZED") from None
+    except PendingFrozenConflict:
+        raise HTTPException(409, "TEMUFLOW_INTAKE_ALREADY_CLAIMED") from None
     except ValueError:
         raise HTTPException(422, "TEMUFLOW_PENDING_INPUT_INVALID") from None
     except (IdentityUnavailable, sqlite3.Error):

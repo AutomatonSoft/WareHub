@@ -43,6 +43,10 @@ class FrozenSubmission:
     request_fingerprint: str
 
 
+class PendingFrozenConflict(ValueError):
+    """An allocated pilot slot already has a different possibly-sendable payload."""
+
+
 def freeze_submission(
     connection: sqlite3.Connection, *, enabled: bool, app_env: str, seller: str, namespace: str,
     kid: int, selected_ean: str, draft_input: dict, trusted_inventory: dict,
@@ -114,6 +118,14 @@ def freeze_submission(
             if (existing[1], existing[2], existing[3]) != (request_body, fingerprint, frozen):
                 raise ValueError("Stored intent does not match the frozen source")
             return FrozenSubmission(existing[0], digest, request_body, fingerprint)
+        # V1.6 is one pilot KID per seller, even if configuration changes
+        # its namespace. Check inside BEGIN IMMEDIATE before inserting.
+        if allocated and (connection.execute(
+            "SELECT 1 FROM temuflow_frozen_submission WHERE seller=? AND kid=? "
+            "UNION ALL SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=? LIMIT 1",
+            (seller, kid, seller, kid),
+        ).fetchone() is not None):
+            raise PendingFrozenConflict("Allocated pending intent already exists")
         revision = connection.execute(
             """SELECT COALESCE(MAX(source_revision), 0)+1 FROM temuflow_frozen_submission
                WHERE seller=? AND namespace=? AND kid=?""", prefix,
