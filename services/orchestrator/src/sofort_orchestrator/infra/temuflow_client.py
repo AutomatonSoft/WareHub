@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast
 from urllib.parse import quote, urlsplit
 from uuid import UUID
@@ -124,6 +124,7 @@ _COMMAND_STATUSES = ("RECEIVED", "ACCEPTED", "REJECTED", "CONTRACT_UNAVAILABLE")
 class CommandKeyReadback:
     command_id: UUID
     status: CommandStatus
+    request_fingerprint: str = field(repr=False)
 
 
 def operation_request_fingerprint(*, external_product_id: str, if_match: int | None, body: dict) -> str:
@@ -157,7 +158,7 @@ def _verified_readback(data: dict, expected_fingerprint: str) -> CommandKeyReadb
         raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED") from None
     if str(parsed) != command_id:
         raise TemuflowError(502, "TEMUFLOW_COMMAND_UNVERIFIED")
-    return CommandKeyReadback(parsed, cast(CommandStatus, status))
+    return CommandKeyReadback(parsed, cast(CommandStatus, status), fingerprint)
 
 
 class RealStageTemuflowReadClient(TemuflowClient):
