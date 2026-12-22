@@ -145,6 +145,10 @@ server {
     proxy_pass http://frontend_upstream;
   }
 
+  location ~ ^/api/v1/orchestrator/temuflow(?:/|$) {
+    proxy_pass http://frontend_upstream;
+  }
+
   location = /api/v1/orchestrator {
     proxy_pass http://orchestrator_upstream;
   }
@@ -300,6 +304,11 @@ server {
     error_page 503 = @api_503;
     error_page 504 = @api_504;
     proxy_pass http://backend_upstream;
+  }
+
+  # Internal backend capability: Docker service network only.
+  location ^~ /internal/temuflow/ {
+    return 404;
   }
 
   location / {

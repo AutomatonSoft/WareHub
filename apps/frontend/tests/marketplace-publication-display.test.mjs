@@ -13,7 +13,7 @@ const pending = marketplace => ({ marketplace, status: "success", data: { public
 const labels = { taskStatusesCompleted: "Completed", taskStatusesFailed: "Failed", taskStatusesInQueue: "Queued", taskStatusesInProgress: "In progress", taskStatusesTargets: "Targets", taskStatusesCreatedAt: "Created", taskStatusesOrchestrator: "Marketplace create and update" };
 const source = readFileSync(new URL("../components/tasks/orchestrator-task-status-panel.tsx", import.meta.url), "utf8");
 const tree = ts.createSourceFile("panel.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = ["isCompleted", "isFailed", "statusView", "taskOperationLabel", "PublicationSubmissionNotice", "sourceLabel", "formatTime", "QueueTaskCard", "HistoryTaskRow", "TaskArchive"];
+const names = ["isCompleted", "isFailed", "statusView", "taskOperationLabel", "PublicationSubmissionNotice", "sourceLabel", "formatTime", "QueueTaskCard", "HistoryTaskRow", "TaskArchive", "temuflowAccepted"];
 const functions = tree.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text)).map(node => node.getText(tree)).join("\n");
 const code = ts.transpileModule(`${functions}\nexport { QueueTaskCard, HistoryTaskRow, TaskArchive };`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -85,6 +85,17 @@ test("ordinary completed and failed tasks keep their existing status labels", ()
 test("mixed OTTO and Kaufland submissions name both marketplaces", () => {
   const names = getPendingPublicationMarketplaces([pending("otto"), pending("kaufland")]);
   assert.match(publicationSubmissionMessage(names, "ru"), /OTTO, Kaufland: отправлено на проверку/);
+});
+
+test("TEMUFLOW acceptance is not shown as publication success", () => {
+  const { HistoryTaskRow } = components();
+  const target = { marketplace: "temu", status: "success", data: { publication_state: "accepted_not_published" } };
+  const task = { job_id: "mock", source: "orchestrator", operation: "publish", status: "completed", result: { results: [target] } };
+  const html = renderToStaticMarkup(React.createElement(HistoryTaskRow, { task, labels }));
+  assert.match(html, /Accepted in mock/);
+  assert.match(html, /Not published on Temu/);
+  assert.equal(targetModel.buildTaskTargetRows([target])[0].state, "accepted");
+  assert.doesNotMatch(html, /Completed/);
 });
 
 test("a completed orchestration with failed targets is visibly partial, not green success", () => {

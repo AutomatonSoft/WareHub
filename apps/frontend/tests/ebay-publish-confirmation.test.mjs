@@ -301,7 +301,11 @@ test("JV handler awaits gallery uploads and job submission instead of finishing 
   let finishUpload;
   let queued = false;
   let finished = false;
+  const scope = { process: { env: { NEXT_PUBLIC_APP_ENV: "stage", NEXT_PUBLIC_JV_SHOPWARE_STAGE_WORKBENCH_SITE_KEYS: "JV_DE" } } };
+  const workbenchSource = readFileSync(new URL("../components/product-editor/shopware-stage-workbench.tsx", import.meta.url), "utf8");
+  const workbenchTree = ts.createSourceFile("shopware-stage-workbench.tsx", workbenchSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const context = {
+    optedInShopwareStageSite: handler("optedInShopwareStageSite", scope, workbenchTree),
     jvDraftRef: { current: { name: "JV lamp", artikelnr: "4067282464896" } },
     controller: { kidContext: {}, sourceSnapshot: {} }, sourcePayload: {},
     asTrimmedString: value => String(value || "").trim(),
@@ -317,7 +321,13 @@ test("JV handler awaits gallery uploads and job submission instead of finishing 
     xljvEnqueueCreateJob: async () => { queued = true; return { response: { ok: true }, payload: { job: { id: 1 } } }; },
     feedback: { report: error => { throw error; } },
   };
-  const pending = handler("handleSendToAllJvSites", context)(["JV_DE"]).then(() => { finished = true; });
+  const send = handler("handleSendToAllJvSites", context);
+  await send(["JV_DE"]);
+  assert.equal(finishUpload, undefined);
+  assert.equal(queued, false);
+
+  delete scope.process.env.NEXT_PUBLIC_JV_SHOPWARE_STAGE_WORKBENCH_SITE_KEYS;
+  const pending = send(["JV_DE"]).then(() => { finished = true; });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(finished, false);
   assert.equal(queued, false);

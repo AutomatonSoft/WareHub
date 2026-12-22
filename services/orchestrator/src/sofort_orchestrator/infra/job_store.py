@@ -129,6 +129,9 @@ class SqliteJobStore:
         priority: JobPriority = JobPriority.NORMAL,
     ) -> None:
         now = _now_ms()
+        command_data = command.model_dump(exclude={"temuflow"})
+        if command.temuflow is not None:
+            command_data["temuflow"] = command.temuflow.model_dump(exclude_unset=True)
         with self._connect() as conn:
             if command.review_origin is not None:
                 from .product_review_store import ProductReviewStore
@@ -148,7 +151,7 @@ class SqliteJobStore:
                     request_id,
                     ean,
                     command.operation.value,
-                    json.dumps(command.model_dump(), ensure_ascii=False),
+                    json.dumps(command_data, ensure_ascii=False),
                     JobStatus.QUEUED.value,
                     priority.value,
                     now,
@@ -357,6 +360,27 @@ class SqliteJobStore:
         if row is None or not row[0]:
             return None
         return OrchestrateRequest(**json.loads(row[0]))
+
+    def has_temuflow_create_job(self, *, kid_id: int, product_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute(
+                """
+                SELECT 1 FROM orchestrator_jobs
+                WHERE operation = 'publish'
+                AND json_extract(command_json, '$.kid_id') = ?
+                AND json_extract(command_json, '$.temuflow.operation') = 'create'
+                AND json_extract(command_json, '$.channels[0].marketplace') = 'temu'
+                AND (
+                    status IN ('queued', 'running')
+                    OR (
+                        status = 'completed'
+                        AND json_extract(result_json, '$.results[0].data.external_product_id') = ?
+                        AND json_extract(result_json, '$.results[0].data.publication_state') = 'accepted_not_published'
+                    )
+                ) LIMIT 1
+                """,
+                (kid_id, product_id),
+            ).fetchone() is not None
 
     def claim_next_queued_job(self) -> dict | None:
         with self._connect() as conn:

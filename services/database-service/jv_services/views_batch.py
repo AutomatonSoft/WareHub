@@ -102,6 +102,9 @@ class JVBatchPlanByEANAPIView(APIView):
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data
         site_family = ImportedProduct.Site.JV
+        from .shopware_legacy_guard import legacy_jv_write_blocked
+        if any(legacy_jv_write_blocked("JV", key) for key in (payload.get("site_keys") or [None])):
+            return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
         idem_key = (request.headers.get("Idempotency-Key") or "").strip()
 
         job = create_job_with_plan(
@@ -186,6 +189,9 @@ class JVProductCreateJobEnqueueAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from .shopware_legacy_guard import legacy_jv_write_blocked
+        if any(legacy_jv_write_blocked("JV", entry.get("site_key") if isinstance(entry, dict) else None) for entry in sites):
+            return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
         job = enqueue_create_job(request=request, ean=ean, name=name, sites=sites)
         return Response(
             {

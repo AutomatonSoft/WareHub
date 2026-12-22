@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabels } from "../../app/use-labels";
 import { JvDescriptionEditor } from "../../app/create-product/jv-description-editor";
+import { ShopwareStageWorkbench } from "./shopware-stage-workbench";
 import { ProductEditorPanelLayout } from "./product-editor-shared-panels";
 import { buildJvChangedFields } from "./product-editor-model";
 import {
@@ -505,6 +506,21 @@ export function ProductEditorJvPanel(props: ProductEditorJvPanelProps) {
       }
       topLeft={<>
         <ProductEditorJvCreateForm draft={props.draft} onChange={props.onChange} />
+        {!isXlMode ? (
+          <ShopwareStageWorkbench key={`${activeSiteKey}:${props.draft.source_model}`} initialSite={activeSiteKey}
+            original={{ article: props.draft.source_model, ean: props.draft.ean, name: productName,
+              description: descriptionValue, gross: props.draft.price, stock: props.draft.quantity,
+              metaTitle: metaTitleValue, metaDescription: metaDescriptionValue, keywords: metaKeywordValue }}
+            legacyEvidence={{ jfsku: props.draft.source_sku,
+              plain_copy: bezeichnungValue, short_copy: String(jvContentDe?.short_description_real ?? "") || kurzbeschreibungValue,
+              legacy_url_key: String(urlKeyValue), source_ean_field: props.draft.source_ean_field,
+              is_sofort: props.draft.jv_fields?.is_sofort == null ? null : isSofortEnabled,
+              price_basis: String(props.draft.jv_fields?.preisbasis ?? ""),
+              price_filter: String(props.draft.jv_fields?.preisfilter ?? ""),
+              legacy_unit_id: Number(props.draft.jv_fields?.einheitid ?? NaN),
+              legacy_reference_unit_id: Number(props.draft.jv_fields?.grundeinheit ?? NaN),
+              legacy_package_count: Number(props.draft.jv_fields?.vpe ?? NaN) }} />
+        ) : null}
         <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-2">
           <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-white px-3 py-2.5">
             <p className="text-sm font-semibold text-foreground">{t.sofortLabel}</p>

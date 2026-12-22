@@ -25,6 +25,7 @@ from .application.otto_category_scheduler import run_otto_category_scheduler
 from .application.otto_publication_scheduler import run_otto_publication_scheduler
 from .application.kaufland_publication_scheduler import run_kaufland_publication_scheduler
 from .application.orchestrator_service import OrchestratorService
+from .application.temuflow_service import TemuflowService
 from .domain.models import ErrorContract
 from .infra.channel_limiter import InMemoryChannelLimiter
 from .infra.circuit_breaker import InMemoryCircuitBreaker
@@ -41,6 +42,7 @@ from .infra.product_editor_gateway import ProductEditorGateway
 from .infra.product_editor_store import SqliteProductEditorStore
 from .openapi_schema import install_custom_openapi
 from .infra.settings import settings
+from .infra.temuflow_client import TemuflowClient
 from .observability import capture_exception, configure_observability, reset_request_id, set_request_id
 
 logger = logging.getLogger("sofort_orchestrator")
@@ -93,12 +95,23 @@ def _build_service() -> OrchestratorService:
         http_client=http_client,
         service_auth_token=settings.service_auth_token,
     )
+    temuflow = None
+    if settings.temuflow_mock_enabled:
+        temuflow = TemuflowService(
+            client=TemuflowClient(
+                http_client, origin=settings.temuflow_mock_origin,
+                api_key=settings.temuflow_mock_key, timeout=settings.temuflow_timeout,
+            ),
+            http=http_client, database_url=settings.base_url,
+            database_token=settings.service_auth_token, namespace=settings.temuflow_namespace,
+        )
     return OrchestratorService(
         adapters=adapters,
         circuit_breaker=circuit_breaker,
         channel_limiter=channel_limiter,
         ean_pool_gateway=ean_pool_gateway,
         marketplace_ean_mapping_gateway=marketplace_ean_mapping_gateway,
+        temuflow=temuflow,
     )
 
 
@@ -203,6 +216,15 @@ async def lifespan(_app: FastAPI):
     otto_publication_scheduler_task: asyncio.Task | None = None
     kaufland_publication_scheduler_task: asyncio.Task | None = None
     configure_runtime_dependencies()
+    record_only_worker_task: asyncio.Task | None = None
+    if settings.app_env == "stage" and settings.temuflow_record_only_worker_enabled:
+        from .api.temuflow_pending_routes import _inventory, _open_existing_store, _read_configured_policy
+        from .application.temuflow_record_only_worker import run_record_only_worker
+
+        record_only_worker_task = asyncio.create_task(run_record_only_worker(
+            read_policy=lambda: _read_configured_policy(allow_disabled=True),
+            open_store=_open_existing_store, read_inventory=_inventory,
+        ))
     if settings.enable_job_worker:
         service = Deps.service
         job_store = Deps.job_store
@@ -287,6 +309,12 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if record_only_worker_task is not None:
+            record_only_worker_task.cancel()
+            try:
+                await record_only_worker_task
+            except asyncio.CancelledError:
+                pass
         if kaufland_publication_scheduler_task is not None:
             kaufland_publication_scheduler_task.cancel()
             try:
@@ -378,11 +406,17 @@ async def request_logging_middleware(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     request_id = getattr(request.state, "request_id", request.headers.get("X-Request-Id") or str(uuid.uuid4()))
+    errors = exc.errors()
+    for error in errors:
+        context = error.get("ctx")
+        if isinstance(context, dict) and isinstance(context.get("error"), Exception):
+            # Pydantic attaches the validator exception itself to the context.
+            error["ctx"] = {**context, "error": str(context["error"])}
     payload = ErrorContract(
         code="orchestrator_request_validation_failed",
         message="Request body validation failed",
         request_id=request_id,
-        details={"errors": exc.errors()},
+        details={"errors": errors},
     ).model_dump()
     return JSONResponse(status_code=422, content=payload, headers={"X-Request-Id": request_id})
 

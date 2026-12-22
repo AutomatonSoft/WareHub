@@ -1,0 +1,46 @@
+# Optional Stage overlay. Adding it does not arm intake or send.
+services:
+  backend:
+    environment:
+      TEMUFLOW_JV_ELIGIBILITY_TOKEN_FILE: /run/temuflow/jv-eligibility
+    volumes:
+      - type: bind
+        source: ${STAGE_TEMUFLOW_JV_ELIGIBILITY_FILE:?private eligibility file required for this overlay}
+        target: /run/temuflow/jv-eligibility
+        read_only: true
+        bind:
+          create_host_path: false
+  orchestrator:
+    scale: 1
+    command: ["uvicorn", "src.sofort_orchestrator.main:app", "--host", "0.0.0.0", "--port", "8011", "--workers", "1"]
+    environment:
+      TEMUFLOW_PENDING_ENABLED: "${STAGE_TEMUFLOW_PENDING_ENABLED:-0}"
+      TEMUFLOW_PENDING_POLICY_ID: "${STAGE_TEMUFLOW_PENDING_POLICY_ID:-}"
+      TEMUFLOW_PENDING_SELLER: "${STAGE_TEMUFLOW_PENDING_SELLER:-}"
+      TEMUFLOW_PENDING_SOURCE: "${STAGE_TEMUFLOW_PENDING_SOURCE:-}"
+      TEMUFLOW_PENDING_NAMESPACE: "${STAGE_TEMUFLOW_PENDING_NAMESPACE:-}"
+      TEMUFLOW_PENDING_STORE_PATH: /app/data/temuflow/record-only.sqlite3
+      TEMUFLOW_RECORD_ONLY_WORKER_ENABLED: "${STAGE_TEMUFLOW_RECORD_ONLY_WORKER_ENABLED:-0}"
+      TEMUFLOW_RECORD_ONLY_SEND_ENABLED: "${STAGE_TEMUFLOW_RECORD_ONLY_SEND_ENABLED:-0}"
+      TEMUFLOW_RECORD_ONLY_PILOT_FILE: /run/temuflow/pilot
+      TEMUFLOW_RECORD_ONLY_API_KEY_FILE: /run/temuflow/provider-key
+      TEMUFLOW_JV_ELIGIBILITY_TOKEN_FILE: /run/temuflow/jv-eligibility
+    volumes:
+      - type: bind
+        source: ${STAGE_TEMUFLOW_JV_ELIGIBILITY_FILE:?private eligibility file required for this overlay}
+        target: /run/temuflow/jv-eligibility
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STAGE_TEMUFLOW_RECORD_ONLY_PROVIDER_KEY_FILE:?private provider credential file required for this overlay}
+        target: /run/temuflow/provider-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${STAGE_TEMUFLOW_RECORD_ONLY_PILOT_FILE:?private pilot file required for this overlay}
+        target: /run/temuflow/pilot
+        read_only: true
+        bind:
+          create_host_path: false

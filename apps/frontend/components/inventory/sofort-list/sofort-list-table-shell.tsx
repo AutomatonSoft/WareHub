@@ -1694,6 +1694,11 @@ export const SofortListTableShell = memo(function SofortListTableShell(props: {
                 </div>
               </div>
               <div className="space-y-3" aria-label="Available product actions">
+                {productActionRow.kidId > 0 && (
+                  <Link href={`/sofort-list/temuflow/${productActionRow.kidId}`} className="block rounded-xl border px-4 py-3 text-center hover:bg-muted">
+                    TEMUFLOW · Mock
+                  </Link>
+                )}
                 <Button type="button" className="group h-auto min-h-[112px] w-full whitespace-normal justify-start gap-4 rounded-xl px-4 py-4 text-left shadow-sm transition-[background-color,box-shadow] duration-200 hover:bg-primary/90 hover:shadow-md focus-visible:ring-offset-2" onClick={() => startProductCreation(productActionRow)}>
                   <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
                     <FilePlus2 className="size-5" aria-hidden="true" />

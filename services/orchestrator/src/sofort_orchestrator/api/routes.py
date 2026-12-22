@@ -3,16 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 import uuid
 from collections import deque
+from hmac import compare_digest
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import Field
 
 from ..application.orchestrator_service import OrchestratorService
 from .marketplace_job_routes import router as marketplace_job_router
 from .product_editor_routes import router as product_editor_router
+from .temuflow_pending_routes import router as temuflow_pending_router
 from ..domain.models import (
     BatchJobStatusItem,
     BatchJobStatusRequest,
@@ -20,26 +24,32 @@ from ..domain.models import (
     BatchCreateJobRequest,
     BatchCreateJobResponse,
     BatchCreateJobResult,
+    CanonicalPayload,
+    ChannelTarget,
     CreateJobRequest,
     CreateJobResponse,
     ErrorContract,
     JobPriority,
     JobListResponse,
     JobStatus,
+    Marketplace,
     Operation,
     OrchestrateRequest,
     ReconciliationRequest,
     ReconciliationResponse,
 )
+from ..domain.temuflow import ContractModel, TemuflowDraft, product_identity, valid_gtin
 from ..infra.idempotency import SqliteIdempotencyStore
 from ..infra.job_store import SqliteJobStore
 from ..infra.metrics import InMemoryMetrics
 from ..infra.settings import settings
+from ..infra.temuflow_client import TemuflowError
 
 
 router = APIRouter()
 router.include_router(product_editor_router)
 router.include_router(marketplace_job_router)
+router.include_router(temuflow_pending_router)
 logger = logging.getLogger("sofort_orchestrator")
 _JOB_INTAKE_TIMESTAMPS_MS = deque()
 _JOB_INTAKE_PRIORITY_TIMESTAMPS_MS = {
@@ -78,6 +88,129 @@ def get_job_store() -> SqliteJobStore:
     if Deps.job_store is None:
         raise RuntimeError("Job store dependency is not configured")
     return Deps.job_store
+
+
+class TemuflowJobInput(ContractModel):
+    submission_id: uuid.UUID
+    ean: str = Field(default="", max_length=14)
+    draft: TemuflowDraft
+
+
+class TemuflowStockChange(ContractModel):
+    event_id: uuid.UUID
+
+
+def _require_temuflow(request: Request):
+    if not request.headers.get("x-warehub-actor-login", "").strip():
+        raise HTTPException(401, detail="Authentication required")
+    service = get_service().temuflow
+    if service is None:
+        raise HTTPException(503, detail="TEMUFLOW_DISABLED")
+    return service
+
+
+@router.get("/api/v1/orchestrator/temuflow/categories")
+def temuflow_categories(request: Request, category_id: str | None = Query(default=None, pattern=r"^[0-9]{1,18}$")):
+    service = _require_temuflow(request)
+    try:
+        return service.client.categories(str(uuid.uuid4()), category_id)
+    except TemuflowError as exc:
+        raise HTTPException(exc.status, detail=exc.code) from exc
+
+
+@router.get("/api/v1/orchestrator/temuflow/{kid_id}")
+def temuflow_status(request: Request, kid_id: int = Path(gt=0)):
+    service = _require_temuflow(request)
+    try:
+        inventory = service.inventory(kid_id)
+        try:
+            status = service.status(kid_id)
+        except TemuflowError as exc:
+            if exc.status != 404 or exc.code != "PRODUCT_NOT_FOUND":
+                raise
+            status = {"state": "not_submitted"}
+        return {"inventory": inventory, "publication": status}
+    except TemuflowError as exc:
+        raise HTTPException(exc.status, detail=exc.code) from exc
+
+
+@router.post("/api/v1/orchestrator/temuflow/{kid_id}/jobs", status_code=202, response_model=CreateJobResponse)
+def create_temuflow_job(
+    body: TemuflowJobInput, request: Request, kid_id: int = Path(gt=0),
+    job_store: SqliteJobStore = Depends(get_job_store),
+):
+    _require_temuflow(request)
+    if not settings.enable_job_worker:
+        raise HTTPException(503, detail="TEMUFLOW_WORKER_DISABLED")
+    if len(body.draft.model_dump_json(exclude_unset=True).encode("utf-8")) > 256 * 1024:
+        raise HTTPException(413, detail="BODY_TOO_LARGE")
+    if body.draft.operation == "create" and not valid_gtin(body.ean):
+        raise HTTPException(422, detail="INVALID_GTIN")
+    login = request.headers["x-warehub-actor-login"].strip()
+    job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"temuflow:{login}:{kid_id}:{body.submission_id}"))
+    request_id = getattr(request.state, "request_id", job_id)
+    operation = Operation.PUBLISH if body.draft.operation == "create" else Operation.UPDATE
+    audit_ean = body.ean or f"kid:{kid_id}"
+    command = OrchestrateRequest(
+        operation=operation, payload=CanonicalPayload(), channels=[ChannelTarget(marketplace=Marketplace.TEMU)],
+        kid_id=kid_id, actor_login=login, actor_name=request.headers.get("x-warehub-actor-name", "").strip(),
+        temuflow=body.draft,
+    )
+    existing = job_store.get_job(job_id=job_id)
+    if existing is None:
+        if body.draft.operation == "create" and body.draft.fulfillment is None:
+            raise HTTPException(422, detail="TEMUFLOW_FULFILLMENT_REQUIRED")
+        if not _try_consume_job_intake_slots([JobPriority.NORMAL]):
+            raise HTTPException(429, detail="TEMUFLOW_QUEUE_RATE_LIMITED")
+        try:
+            job_store.create_job(job_id=job_id, request_id=request_id, ean=audit_ean, command=command)
+        except sqlite3.IntegrityError:
+            existing = job_store.get_job(job_id=job_id)
+            if existing is None:
+                raise
+    if existing is not None:
+        stored = job_store.get_job_command(job_id=job_id)
+        if (
+            stored is None or stored.temuflow is None or existing.ean != audit_ean
+            or stored.temuflow.model_dump(exclude_unset=True) != body.draft.model_dump(exclude_unset=True)
+        ):
+            raise HTTPException(409, detail="TEMUFLOW_SUBMISSION_ID_REUSED")
+        return {"job_id": job_id, "request_id": existing.request_id, "status": existing.status}
+    return {"job_id": job_id, "request_id": request_id, "status": JobStatus.QUEUED}
+
+
+@router.post("/api/v1/orchestrator/temuflow/{kid_id}/stock-change", status_code=202, include_in_schema=False)
+def queue_temuflow_stock_change(
+    body: TemuflowStockChange, kid_id: int = Path(gt=0),
+    token: str = Header(default="", alias="X-WareHub-Service-Token"),
+    job_store: SqliteJobStore = Depends(get_job_store),
+):
+    expected_token = settings.service_auth_token
+    if not expected_token or not compare_digest(token.encode(), expected_token.encode()):
+        raise HTTPException(401, detail="Authentication required")
+    service = get_service().temuflow
+    if service is None or not settings.enable_job_worker:
+        raise HTTPException(503, detail="TEMUFLOW_WORKER_DISABLED")
+    if not job_store.has_temuflow_create_job(kid_id=kid_id, product_id=product_identity(service.namespace, kid_id)):
+        return {"status": "skipped", "reason": "NO_TEMUFLOW_CREATE_JOB"}
+
+    job_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"temuflow-stock:{service.namespace}:{kid_id}:{body.event_id}"))
+    if job_store.get_job(job_id=job_id) is None:
+        if not _try_consume_job_intake_slots([JobPriority.BACKGROUND]):
+            raise HTTPException(429, detail="TEMUFLOW_QUEUE_RATE_LIMITED")
+        command = OrchestrateRequest(
+            operation=Operation.UPDATE, payload=CanonicalPayload(), channels=[ChannelTarget(marketplace=Marketplace.TEMU)],
+            kid_id=kid_id, actor_login="system:temuflow-stock", temuflow=TemuflowDraft(operation="set_stock"),
+        )
+        try:
+            job_store.create_job(
+                job_id=job_id, request_id=str(body.event_id), ean=f"kid:{kid_id}",
+                command=command, priority=JobPriority.BACKGROUND,
+            )
+        except sqlite3.IntegrityError:
+            if job_store.get_job(job_id=job_id) is None:
+                raise
+    return {"job_id": job_id, "status": job_store.get_job(job_id=job_id).status}
 
 
 @router.get("/api/v1/healthz")
@@ -179,6 +312,8 @@ def create_orchestrator_job(
             return cached
     if body.command.review_origin is not None:
         return JSONResponse(status_code=400, content={"code": "product_review_invalid_origin", "message": "Review origin is assigned by the server."})
+    if any(channel.marketplace is Marketplace.TEMU for channel in body.command.channels):
+        raise HTTPException(422, detail="USE_TEMUFLOW_QUEUE")
     if body.review is not None:
         from .product_review_routes import get_product_review_service
         from ..application.product_review_service import ProductReviewError
@@ -250,6 +385,8 @@ def create_orchestrator_jobs_batch(
     response.headers["X-Request-Id"] = request_id
     if any(item.command.review_origin is not None for item in body.items):
         return JSONResponse(status_code=400, content={"code": "product_review_invalid_origin", "message": "Review retries cannot be submitted through batch intake."})
+    if any(channel.marketplace is Marketplace.TEMU for item in body.items for channel in item.command.channels):
+        raise HTTPException(422, detail="USE_TEMUFLOW_QUEUE")
     replay_key = _batch_replay_key(idempotency_key=idempotency_key, body=body)
     if replay_key is not None:
         cached = idempotency_store.get(replay_key)

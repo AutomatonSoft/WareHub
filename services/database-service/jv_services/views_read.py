@@ -63,6 +63,9 @@ def _read_jv_site_snapshot(site_info: dict, artikelnr: str) -> dict:
     site = ImportedProduct.Site.JV
     site_key = site_info["site_key"]
     domain = site_info["domain"]
+    from .shopware_legacy_guard import use_shopware_read
+    if use_shopware_read(site, site_key):
+        return _shopware_native_site_result(site_info, artikelnr)
     db_config = source_db_config_for_site(site, site_key=site_key)
     if not db_config:
         return {"site_key": site_key, "domain": domain, "snapshot": None, "reason": "not_configured"}
@@ -87,6 +90,17 @@ def _read_jv_site_snapshot(site_info: dict, artikelnr: str) -> dict:
 
     return {"site_key": site_key, "domain": domain, "snapshot": snapshot, "reason": "not_found"}
 
+def _shopware_native_site_result(site_info, article):
+    from .shopware_stage_read import StageReadError
+    from .shopware_stage_read_routes import lookup_native
+    result = {"site_key": site_info["site_key"], "domain": site_info["domain"], "snapshot": None}
+    try:
+        native = lookup_native(site_info["site_key"], article)
+    except (StageReadError, ValueError, TypeError):
+        return {**result, "reason": "shopware_read_unverified"}
+    return {**result, "reason": "shopware_native_contract", "shopware_native": native}
+
+
 class JVProductByEANAPIView(APIView):
     permission_classes = [SessionRolePermission]
 
@@ -99,6 +113,11 @@ class JVProductByEANAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from .shopware_legacy_guard import use_shopware_read
+        if use_shopware_read(site, site_key):
+            from .shopware_stage_read_routes import read_shopware_lookup
+
+            return read_shopware_lookup(request, site_key, ean.strip())
         db_config = source_db_config_for_site(site, site_key=site_key)
         if not db_config:
             return Response(
@@ -172,9 +191,12 @@ class JVSitesByEANAPIView(APIView):
         else:
             site_results = []
 
+        shopware_sites = []
         for site_result in site_results:
             site_key = site_result["site_key"]
             domain = site_result["domain"]
+            if site_result.get("shopware_native") is not None:
+                shopware_sites.append(site_result["shopware_native"])
             snapshot = site_result["snapshot"]
             row = _brief_row_from_snapshot(snapshot)
             if not row:
@@ -205,6 +227,7 @@ class JVSitesByEANAPIView(APIView):
                 "missing": missing,
                 "found_count": len(found),
                 "missing_count": len(missing),
+                **({"shopware_sites": shopware_sites} if shopware_sites else {}),
             },
             status=status.HTTP_200_OK,
         )
@@ -218,6 +241,10 @@ class JVLocalProductByEANAPIView(APIView):
     def get(self, request, ean: str):
         site = _normalize_site(request.query_params.get("site"))
         site_key = _normalize_site_key(request.query_params.get("site_key"))
+        from .shopware_legacy_guard import use_shopware_read
+        if use_shopware_read(site, site_key):
+            return Response({"code": "shopware_native_product_contract_required", "provider": "shopware-stage"},
+                            status=status.HTTP_409_CONFLICT)
         if site is None:
             return Response(
                 {"detail": "Передайте query-параметр ?site=JV."},
@@ -425,6 +452,11 @@ class JVRubricsTreeAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        from .shopware_legacy_guard import use_shopware_read
+        if use_shopware_read(site, site_key):
+            from .shopware_stage_read_routes import read_shopware_rubrics
+
+            return read_shopware_rubrics(request, site_key)
         db_config = source_db_config_for_site(site, site_key=site_key)
         if not db_config:
             return Response(
@@ -586,6 +618,11 @@ class JVDeliveryOptionsAPIView(APIView):
                 {"detail": "Этот endpoint сейчас поддерживает только site=JV."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        from .shopware_legacy_guard import use_shopware_read
+        if use_shopware_read(site, site_key):
+            from .shopware_stage_read_routes import read_shopware_delivery
+
+            return read_shopware_delivery(request, site_key)
         db_config = source_db_config_for_site(site, site_key=site_key)
         conn = None
         cur = None

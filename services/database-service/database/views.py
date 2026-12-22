@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from .models import Client, EANPool, EANUsage, Ean, EanStatus, InventoryChangeLog, Kid, OrderItem, Orders, ProductAttributes, StatusProductInStock
+from .temuflow_stock_sync import enqueue_temuflow_stock_after_commit
 from .order_amounts import parse_order_amount
 from .inventory_audit_service import changed_fields, list_inventory_change_history, list_inventory_change_history_actors, purge_expired_inventory_change_history, record_inventory_change, request_actor, retained_inventory_history_photo_urls
 from .kid_number_utils import primary_kid_number
@@ -1502,6 +1503,7 @@ class KidCompositeUpdateAPIView(APIView):
 
             if audit_changes:
                 record_inventory_change(kid=kid, actor=request_actor(request), action="product_updated", changes=audit_changes)
+                enqueue_temuflow_stock_after_commit(kid.pk, audit_changes)
 
         if removed_photos:
             _delete_uploaded_photo_urls_safe(removed_photos, context="kid_composite_update", kid_id=kid.id)
@@ -2359,7 +2361,8 @@ class KidsBulkUpdateAPIView(APIView):
                     )
                 patch_data["price"] = parsed_price
             if "quantity" in raw:
-                quantity_raw = str(raw.get("quantity") or "").strip()
+                value = raw["quantity"]
+                quantity_raw = "" if value is None else str(value).strip()
                 if not quantity_raw:
                     patch_data["quantity"] = None
                 else:
@@ -2429,6 +2432,7 @@ class KidsBulkUpdateAPIView(APIView):
 
                 if audit_changes:
                     inventory_changes.append((kid, audit_changes))
+                    enqueue_temuflow_stock_after_commit(kid.pk, audit_changes)
 
         for kid, changes in inventory_changes:
             record_inventory_change(kid=kid, actor=request_actor(request), action="product_updated", changes=changes)
@@ -2863,6 +2867,11 @@ class UploadImagesToFtpAPIView(APIView):
     permission_classes = [SessionRolePermission]
 
     def post(self, request):
+        from jv_services.shopware_legacy_guard import legacy_jv_write_blocked
+        site_key = str(request.query_params.get("site_key") or request.data.get("site_key") or "").strip().upper()
+        site = str(request.query_params.get("site") or request.data.get("site") or "").strip().upper()
+        if (site == "JV" or site_key.startswith("JV_") or not site and not site_key) and legacy_jv_write_blocked("JV", site_key):
+            return Response({"code": "shopware_legacy_jv_upload_blocked"}, status=409)
         uploaded_files = collect_uploaded_files(request, field_names=("images", "files", "image", "photo_files"))
         source_urls = _normalize_remote_source_urls(request.data.get("source_urls") if hasattr(request, "data") else None)
         source_urls = list(dict.fromkeys(source_urls))
@@ -2890,8 +2899,6 @@ class UploadImagesToFtpAPIView(APIView):
             uploaded_files = remote_files + uploaded_files
         if not uploaded_files:
             return Response({"detail": "No image files provided."}, status=status.HTTP_400_BAD_REQUEST)
-        site_key = str(request.query_params.get("site_key") or request.data.get("site_key") or "").strip().upper()
-        site = str(request.query_params.get("site") or request.data.get("site") or "").strip().upper()
         ean = str(request.query_params.get("ean") or request.data.get("ean") or "").strip()
         artikelnr = str(request.query_params.get("artikelnr") or request.data.get("artikelnr") or "").strip()
         image_role = str(request.query_params.get("image_role") or request.data.get("image_role") or "main").strip().lower()

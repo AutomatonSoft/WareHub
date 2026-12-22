@@ -24,6 +24,7 @@ import {
 import { fetchHoodByEan, patchHoodByEan } from "../hood/hood-api";
 import { extractFirstItemFromPayload } from "../hood/hood-search-utils";
 import { MarketplaceFormFeedback, useMarketplaceFeedback } from "../product-forms/marketplace-form-feedback";
+import { optedInShopwareStageSite } from "./shopware-stage-workbench";
 import { ProductEditorHeaderCard } from "./product-editor-header-card";
 import {
   ProductEditorBatchEditDialog,
@@ -1441,6 +1442,10 @@ function ProductEditorContent() {
     ) as ProductEditorJvSiteKey[];
     if (selectedTargetIds.length === 0) {
       showToast(`No found ${activeStructuredLabel} targets are available for orchestrator apply.`, "error");
+      return;
+    }
+    if (activeStructuredGroup === "JV" && selectedTargetIds.some(optedInShopwareStageSite)) {
+      showToast("Use the Shopware Stage workbench for migrated JV targets before any legacy upload or batch write.", "error");
       return;
     }
     setJvBatchApplyLoading(true);

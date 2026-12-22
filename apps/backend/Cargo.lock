@@ -2547,6 +2547,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "sqlx",
+ "subtle",
  "suppaftp",
  "thiserror 1.0.69",
  "tokio",

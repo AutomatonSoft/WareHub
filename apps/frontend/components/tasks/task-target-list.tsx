@@ -8,6 +8,7 @@ import { buildTaskTargetRows, targetStateLabel, type TaskTarget, type TargetStat
 const stateClasses: Record<TargetState, string> = {
   queued: "bg-muted text-muted-foreground", running: "bg-amber-50 text-amber-700",
   processing: "bg-amber-50 text-amber-700",
+  accepted: "bg-amber-50 text-amber-700",
   submitted: "bg-amber-50 text-amber-700", success: "bg-emerald-50 text-emerald-700",
   failed: "bg-destructive/10 text-destructive", unknown: "bg-muted text-muted-foreground", skipped: "bg-muted text-muted-foreground",
 };

@@ -55,6 +55,23 @@ class JVDeliveryOptionsAPIView(_ForcedSiteMixin, _BaseJVDeliveryOptionsAPIView):
 class JVProductCreateAndPushAPIView(_ForcedSiteMixin, _BaseJVProductCreateAndPushAPIView):
     forced_site = ImportedProduct.Site.JV
 
+    def get(self, request):
+        if request.query_params.get("shopware_preview") != "1":
+            from rest_framework.response import Response
+            return Response({"code": "shopware_preview_not_requested"}, status=405)
+        from .shopware_stage_workbench import preview_shopware_workbench
+
+        return preview_shopware_workbench(request)
+
+    def post(self, request, *args, **kwargs):
+        if isinstance(request.data, dict) and (
+            any(marker in request.data for marker in ("shopware_inactive_create", "shopware_complete_step", "shopware_reconcile_scalar"))
+        ):
+            from .shopware_stage_create_view import apply_pinned_shopware_create
+
+            return apply_pinned_shopware_create(request)
+        return super().post(request, *args, **kwargs)
+
 class JVLocalProductByEANAPIView(_ForcedSiteMixin, _BaseJVLocalProductByEANAPIView):
     forced_site = ImportedProduct.Site.JV
 
@@ -68,7 +85,12 @@ class JVProductUpdateByEANAPIView(_ForcedSiteMixin, _BaseJVProductUpdateByEANAPI
 
 
 class JVProductUpdateByArtikelnrAPIView(JVProductUpdateByEANAPIView):
-    pass
+    def patch(self, request, ean: str):
+        if "shopware_localized" in request.data:
+            from .shopware_stage_localized_view import apply_shopware_localized_pilot
+
+            return apply_shopware_localized_pilot(request, ean)
+        return super().patch(request, ean)
 
 
 class JVProductSyncByEANAPIView(_ForcedSiteMixin, _BaseJVProductCreateByEANAPIView):

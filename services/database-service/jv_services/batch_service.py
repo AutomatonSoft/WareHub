@@ -1209,6 +1209,13 @@ def _apply_batch_item(
             close_old_connections()
             return summary
 
+        from .shopware_legacy_guard import legacy_jv_write_blocked
+        if legacy_jv_write_blocked(item.site, item.site_key):
+            mark_item_skipped(item, summary, code="shopware_legacy_jv_write_blocked",
+                              text="Legacy worker cannot write a migrated Shopware site.")
+            close_old_connections()
+            return summary
+
         db_config = source_db_config_for_site(item.site, site_key=item.site_key or None)
         if not db_config:
             mark_item_skipped(

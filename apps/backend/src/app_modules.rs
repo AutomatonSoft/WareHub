@@ -45,5 +45,6 @@ mod intakes_query_service;
 mod sentry_support;
 mod service_logs;
 mod system_api;
+mod temuflow_employee_eligibility;
 
 pub(crate) use app_exports::*;
