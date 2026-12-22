@@ -8,7 +8,8 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { buttonVariants } from "../../components/ui/button";
-import { TemuJvCreatePanel } from "./temu-jv-create-panel";
+import { TemuJvCreatePanel, type TemuV16Candidate, type TemuV16DraftHandle } from "./temu-jv-create-panel";
+import { loadTemuV16PendingEligibility, submitTemuV16PendingIntake } from "../client-api-temuflow";
 import { getSofortListReturnHref } from "../../components/inventory/sofort-list/sofort-list-navigation";
 
 import { AppShell } from "../../components/layout/app-shell";
@@ -1227,6 +1228,22 @@ export default function CreateProductPage() {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<CreateProductTab>("jv");
   const [isPublishSitesDialogOpen, setIsPublishSitesDialogOpen] = useState(false);
+  const temuDraftHandle = useRef<TemuV16DraftHandle>(null);
+  const [temuCandidate, setTemuCandidate] = useState<{ value: TemuV16Candidate; expires: number } | null>(null);
+  const [selectedTemu, setSelectedTemu] = useState(false);
+  useEffect(() => {
+    if (!isPublishSitesDialogOpen || activeTab !== "jv") return;
+    const draft = temuDraftHandle.current?.capture();
+    if (!draft) return;
+    const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    loadTemuV16PendingEligibility(draft.kidId, draft.sourceEan, stop.signal).then(permission => {
+      if (stop.signal.aborted || permission.eligible !== true) return;
+      setTemuCandidate({ value: draft, expires: Date.now() + 30_000 });
+      timer = setTimeout(() => setTemuCandidate(null), 30_000);
+    }).catch(() => { /* Keep disabled on an unverified response. */ });
+    return () => { stop.abort(); clearTimeout(timer); };
+  }, [isPublishSitesDialogOpen, activeTab]);
   const [selectedPublishSiteIds, setSelectedPublishSiteIds] = useState<Set<string>>(new Set());
   const [publishingBatch, setPublishingBatch] = useState(false);
   const publishingBatchRef = useRef(false);
@@ -2805,6 +2822,8 @@ export default function CreateProductPage() {
 
   function openPublishSitesDialog() {
     if (publishingBatchRef.current || primaryActionLoading) return;
+    setTemuCandidate(null);
+    setSelectedTemu(false);
     setSelectedPublishSiteIds(
       new Set(
         activeTab === "jv"
@@ -2819,6 +2838,14 @@ export default function CreateProductPage() {
 
   async function confirmPublishSites() {
     if (publishingBatchRef.current || primaryActionLoading) return;
+    const currentTemu = selectedTemu && activeTab === "jv" ? temuDraftHandle.current?.capture() : null;
+    if (selectedTemu && (!temuCandidate || Date.now() >= temuCandidate.expires
+        || !currentTemu || JSON.stringify(currentTemu) !== JSON.stringify(temuCandidate.value))) {
+      setTemuCandidate(null);
+      setSelectedTemu(false);
+      showToast("TEMU: reopen publishing after rechecking the draft.", "error");
+      return;
+    }
     const selectedEbaySites = allMarketplaceSites.filter((site) => site.family === "EBAY" && selectedPublishSiteIds.has(site.id));
     const ebayPublications = selectedEbaySites.map((site) => {
       const tab = `ebay_${site.kind.toLowerCase()}` as CreateProductTab;
@@ -2836,7 +2863,7 @@ export default function CreateProductPage() {
     const selectedNonJvSiteIds = Array.from(selectedPublishSiteIds).filter(
       (siteId) => !(siteId in JV_SITE_KEY_BY_MARKETPLACE_SITE_ID) && !selectedEbaySites.some((site) => site.id === siteId),
     );
-    if (selectedJvSiteKeys.length === 0 && selectedNonJvSiteIds.length === 0 && selectedEbaySites.length === 0) {
+    if (selectedJvSiteKeys.length === 0 && selectedNonJvSiteIds.length === 0 && selectedEbaySites.length === 0 && !currentTemu) {
       showToast("Выберите хотя бы один сайт для публикации.", "error");
       return;
     }
@@ -2914,6 +2941,18 @@ export default function CreateProductPage() {
         if (!requireDraft(Boolean(draft), site.name) || !draft) return;
         tasks.push(() => submitKauflandCreate([site.id], tab, draft));
       }
+    }
+    if (currentTemu) {
+      tasks.push(async () => {
+        try {
+          const reply = await submitTemuV16PendingIntake(currentTemu.kidId, currentTemu.sourceEan, currentTemu.draft);
+          if (!Number.isSafeInteger(reply.local_source_revision) || reply.local_source_revision < 1
+              || !/^\d{13}$/.test(reply.temu_ean)) throw new Error("pending result unverified");
+          showToast("TEMU: заявка сохранена в WareHub, не опубликована.", "success");
+        } catch {
+          showToast("TEMU: приём не подтверждён. Проверьте статус перед повтором.", "error");
+        }
+      });
     }
     publishingBatchRef.current = true;
     setPublishingBatch(true);
@@ -3002,7 +3041,7 @@ export default function CreateProductPage() {
         </div>
 
         <div hidden={activeTab !== "temu_jv"}>
-          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"}
+          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"} draftHandle={temuDraftHandle}
             source={{ title: temuSource?.productName ?? "", description: temuSource?.description ?? "",
               images: temuSource?.imageUrls ?? [] }} />
         </div>
@@ -3014,9 +3053,14 @@ export default function CreateProductPage() {
           onOpenChange={setIsPublishSitesDialogOpen}
           onSelectedSiteIdsChange={setSelectedPublishSiteIds}
           onConfirm={confirmPublishSites}
-          onOpenTemu={activeTab === "jv" ? () => {
-            setIsPublishSitesDialogOpen(false);
-            setActiveTab("temu_jv");
+          temuTarget={activeTab === "jv" ? {
+            eligible: temuCandidate !== null,
+            selected: selectedTemu,
+            onSelect: setSelectedTemu,
+            onOpen: () => {
+              setIsPublishSitesDialogOpen(false);
+              setActiveTab("temu_jv");
+            },
           } : undefined}
         />
 

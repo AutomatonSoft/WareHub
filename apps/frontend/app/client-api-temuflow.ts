@@ -75,3 +75,8 @@ export function submitTemuV16PendingIntake(kidId: number, sourceEan: string, dra
     body: JSON.stringify({ source_ean: sourceEan, draft }),
   }, false);
 }
+
+export function loadTemuV16PendingEligibility(kidId: number, sourceEan: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ source_ean: sourceEan });
+  return request<{ eligible: boolean }>(`${base}/${kidId}/pending-eligibility-v1-6?${query}`, { signal }, false);
+}

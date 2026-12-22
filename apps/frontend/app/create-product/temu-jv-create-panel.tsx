@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
+import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
 import { useLanguage } from "../use-labels";
 import { fetchInventoryRowsByKid } from "../../components/inventory/inventory-api";
 import { Button } from "../../components/ui/button";
@@ -64,7 +65,12 @@ type WireInventory = { main_ean_jv?: unknown; temu_ean?: unknown };
 type Source = { title: string; description: string; images: string[] };
 const ean = (value: unknown) => typeof value === "string" && /^\d{13}$/.test(value) ? value : null;
 
-export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | null; active: boolean; source: Source }) {
+export type TemuV16Candidate = { kidId: number; sourceEan: string; draft: TemuV16CreateDraft };
+export type TemuV16DraftHandle = { capture: () => TemuV16Candidate | null };
+
+export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
+  kidId: number | null; active: boolean; source: Source; draftHandle?: Ref<TemuV16DraftHandle>;
+}) {
   const lang = useLanguage();
   const t = labels[lang];
   const [vat, country, length, width, height, weight, variantName, variantValue] = packagingLabels[lang];
@@ -75,6 +81,8 @@ export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | n
   const [description, setDescription] = useState<string>();
   const [photos, setPhotos] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const [result, setResult] = useState<string>();
   const [allocatedEan, setAllocatedEan] = useState<string>();
 
@@ -102,42 +110,34 @@ export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | n
     return () => stop.abort();
   }, [active, kidId]);
 
-  if (kidId === null) return <p className="mt-4" role="status">{t.missingKid}</p>;
   const ready = !failed && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
+  useImperativeHandle(draftHandle, () => ({
+    capture: () => {
+      if (!ready || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
+      const fields = new FormData(formRef.current);
+      const draft = parseTemuV16CreateDraft(key => String(fields.get(key) ?? ""));
+      return draft === null ? null : { kidId, sourceEan: snapshot.sourceEan, draft };
+    },
+  }), [ready, kidId, snapshot?.sourceEan]);
+
+  if (kidId === null) return <p className="mt-4" role="status">{t.missingKid}</p>;
   const status = failed ? t.failed : !snapshot ? t.loading : snapshot.account !== "JV" ? t.jvOnly
     : mode ? (ready ? t.inStock : t.pendingIdentity) : t.disabled;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || busy || kidId === null || !snapshot?.sourceEan) return;
+    if (!ready || submitting.current || kidId === null || !snapshot?.sourceEan) return;
     const fields = new FormData(event.currentTarget);
-    const field = (key: string) => String(fields.get(key) ?? "").trim();
-    const cents = (key: string) => {
-      const parts = field(key).match(/^(\d{1,9})(?:\.(\d{1,2}))?$/);
-      return parts ? Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0")) : NaN;
-    };
-    const images = field("photos").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-    const min = Number(field("min"));
-    const max = Number(field("max"));
-    if (min > max || !Number.isSafeInteger(cents("gross")) || !Number.isSafeInteger(cents("vat"))
-        || images.length < 1 || images.length > 50 || images.some(x => !x.startsWith("https://"))) {
+    const draft = parseTemuV16CreateDraft(key => String(fields.get(key) ?? ""));
+    if (draft === null) {
       setResult(t.failed);
       return;
     }
-    const dimensions_mm = { length: Number(field("length")), width: Number(field("width")), height: Number(field("height")) };
-    const weight_g = Number(field("weight"));
+    submitting.current = true;
     setBusy(true);
     setResult(undefined);
     try {
-      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, {
-        operation: "create", title: field("title"), description: field("description"), images,
-        category_id: field("category"), country_of_origin: field("country").toUpperCase(),
-        source_price: { amount_minor: cents("gross"), currency: "EUR", tax_basis: "gross", type: "retail", vat_rate_bps: cents("vat") },
-        packages: [{ dimensions_mm, weight_g }],
-        variations: [{ name: field("variation_name"), value: field("variation_value") }],
-        fulfillment: { market: "DE", availability_type: "in_stock", handling_days: Number(field("handling")),
-          transit_min_days: min, transit_max_days: max, handling_day_type: field("handling_type"), transit_day_type: field("transit_type") },
-      });
+      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, draft);
       if (!Number.isSafeInteger(reply.local_source_revision) || reply.local_source_revision < 1 || !ean(reply.temu_ean)) {
         setResult(t.failed);
         return;
@@ -147,13 +147,14 @@ export function TemuJvCreatePanel({ kidId, active, source }: { kidId: number | n
     } catch (error) {
       setResult(error instanceof Error ? error.message : t.failed);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
   return <section className="mt-4 space-y-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4" aria-labelledby="temu-jv-title">
     <h2 id="temu-jv-title" className="font-semibold">TEMU</h2>
     <p role="status">{status}</p>
-    <form className="space-y-4" onSubmit={submit}>
+    <form ref={formRef} className="space-y-4" onSubmit={submit}>
       <fieldset disabled={!snapshot || failed || snapshot.account !== "JV" || busy} className="grid min-w-0 gap-4 md:grid-cols-2">
         <label className="space-y-1">{t.sourceEan}<Input readOnly value={snapshot?.sourceEan ?? t.unknown} /></label>
         <label className="space-y-1">{t.temuEan}<Input readOnly value={allocatedEan ?? snapshot?.linkedTemuEan ?? t.notAllocated} /></label>

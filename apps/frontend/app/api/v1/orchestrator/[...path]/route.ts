@@ -89,6 +89,21 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
     return NextResponse.json({ code: "TEMUFLOW_LEGACY_UI_DISABLED" }, { status: 503 });
   }
 
+  const pendingEligibilityPath = request.method === "GET"
+    && /^temuflow\/[1-9][0-9]*\/pending-eligibility-v1-6$/.test(normalizedPath);
+  if (pendingEligibilityPath) {
+    const headers = { "cache-control": "no-store" };
+    if (!realTemuflowUi || !authorizationHeader) return NextResponse.json({ eligible: false }, { headers });
+    try {
+      const response = await fetch(
+        `${resolveOrchestratorTarget("http://orchestrator:8011/api/v1", pathPart)}${query}`,
+        { method: "GET", headers: { authorization: authorizationHeader }, cache: "no-store", redirect: "error" },
+      );
+      return NextResponse.json({ eligible: response.ok && (await response.json())?.eligible === true }, { headers });
+    } catch {
+      return NextResponse.json({ eligible: false }, { headers });
+    }
+  }
   const pendingPath = request.method === "POST"
     && /^temuflow\/[1-9][0-9]*\/pending-intake(?:-v1-6)?$/.test(normalizedPath);
   if (pendingPath) {

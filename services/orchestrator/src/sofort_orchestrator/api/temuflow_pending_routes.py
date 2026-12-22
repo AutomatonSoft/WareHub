@@ -13,7 +13,7 @@ from pydantic import Field
 
 from ..application.temuflow_intake_entitlement import allows_jv_intake
 from ..application.temuflow_pending_admission import PendingIntakeAdmission, PendingIntakePolicy
-from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft, stock_only_warehub_intake, valid_gtin
+from ..domain.temuflow import ContractModel, SplitFulfillment, TemuAllocatedIdentity, TemuflowDraft, stock_only_warehub_intake, valid_gtin
 from ..infra.http_client import HttpClient, RetryExhaustedError
 from ..infra.settings import settings
 from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
@@ -43,16 +43,17 @@ def _read_configured_policy(*, allow_disabled: bool = False) -> PendingIntakePol
     )
 
 
-def _open_existing_store(path: Path) -> sqlite3.Connection:
+def _open_existing_store(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise ValueError("Private pending store unavailable")
     folder, file = path.parent.stat(), path.stat()
     if (file.st_uid != os.geteuid() or folder.st_uid != os.geteuid() or file.st_nlink != 1
             or folder.st_mode & 0o077 or file.st_mode & 0o077):
         raise ValueError("Private pending store unavailable")
-    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
+    connection = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if read_only else "?mode=rw"), uri=True)
     try:
-        connection.execute("PRAGMA synchronous=FULL")
+        if not read_only:
+            connection.execute("PRAGMA synchronous=FULL")
     except sqlite3.Error:
         connection.close()
         raise
@@ -137,6 +138,41 @@ def allocated_inventory(http: HttpClient, kid: int, *, source_ean: str | None = 
         return data
     except (httpx.HTTPError, RetryExhaustedError, ValueError):
         raise IdentityUnavailable from None
+
+
+@router.get("/api/v1/orchestrator/temuflow/{kid_id}/pending-eligibility-v1-6", include_in_schema=False)
+def pending_v16_eligibility(kid_id: int, source_ean: str, request: Request, response: Response):
+    """Readiness for a current scoped, already allocated item; this cannot allocate."""
+    response.headers["Cache-Control"] = "no-store"
+    if (not settings.temuflow_jv_eligibility_token or not 0 < kid_id < 2**63
+            or settings.temuflow_v16_kid_id != str(kid_id)
+            or not re.fullmatch(r"[0-9]{13}", source_ean) or not valid_gtin(source_ean)):
+        return {"eligible": False}
+    http = HttpClient(5, 0)
+    try:
+        policy = _read_configured_policy()
+        headers = request.headers.getlist("authorization")
+        if len(headers) != 1:
+            return {"eligible": False}
+        actor = revalidate_stage_actor(http, headers[0], app_env=policy.app_env)
+        if not allows_jv_intake(actor, seller=policy.seller, source=policy.source, account=policy.account):
+            return {"eligible": False}
+        with closing(_open_existing_store(Path(settings.temuflow_pending_store_path), read_only=True)) as conn:
+            if conn.execute("SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=?",
+                            (policy.seller, kid_id)).fetchone():
+                return {"eligible": False}
+        # No source_ean argument: private GET reads an existing exact owner
+        # allocation; passing it would instead invoke the allocating POST.
+        snapshot = allocated_inventory(http, kid_id)
+        proof = TemuAllocatedIdentity.model_validate(snapshot.get("allocation"))
+        quantity = snapshot.get("available_quantity")
+        eligible = (snapshot.get("kid_id") == kid_id and snapshot.get("account") == "JV"
+                    and proof.source_ean == source_ean and type(quantity) is int and 0 < quantity <= 10_000_000)
+        return {"eligible": bool(eligible)}
+    except (HTTPException, PermissionError, IdentityUnavailable, sqlite3.Error, OSError, ValueError):
+        return {"eligible": False}
+    finally:
+        http.close()
 
 
 @router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake-v1-6", include_in_schema=False)
