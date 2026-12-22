@@ -2,6 +2,11 @@ name: Read pinned Stage OTTO category taxonomy
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_stage_commit:
+        description: Exact owner-approved, already deployed WareHub Stage commit (40 lowercase hex)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -23,13 +28,15 @@ jobs:
           STAGE_SSH_HOST: ${{ vars.STAGE_SSH_HOST }}
           STAGE_SSH_USER: ${{ vars.STAGE_SSH_USER }}
           STAGE_SSH_PORT: ${{ vars.STAGE_SSH_PORT }}
+          EXPECTED_STAGE_COMMIT: ${{ inputs.expected_stage_commit }}
           STAGE_DEPLOY_PATH: ${{ vars.STAGE_DEPLOY_PATH }}
           STAGE_SSH_KNOWN_HOSTS: ${{ secrets.STAGE_SSH_KNOWN_HOSTS }}
           STAGE_SSH_KEY_SECRET: ${{ secrets.STAGE_SSH_KEY }}
         run: |
           set -euo pipefail
           fail() { printf 'status=%s\n' "$1"; exit 1; }
-          [[ "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
+          [[ "$EXPECTED_STAGE_COMMIT" =~ ^[0-9a-f]{40}$ &&
+             "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
              "$STAGE_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ &&
              "$STAGE_SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ &&
              "$STAGE_SSH_PORT" =~ ^[0-9]{1,5}$ &&
@@ -44,14 +51,18 @@ jobs:
           printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$key_dir/key"
           unset STAGE_SSH_KEY_SECRET STAGE_SSH_KNOWN_HOSTS
 
+          # Input is data, already exact ASCII hex; quote again for transport.
+          printf -v remote_command 'bash --noprofile --norc -s -- %q' "$EXPECTED_STAGE_COMMIT"
           result="" rc=0
           result="$(timeout 35s ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=8 \
             -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes \
             -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$key_dir/known_hosts" \
             -i "$key_dir/key" -p "$STAGE_SSH_PORT" -- "$STAGE_SSH_USER@$STAGE_SSH_HOST" \
-            'bash --noprofile --norc -s' 2>/dev/null <<'REMOTE'
+            "$remote_command" 2>/dev/null <<'REMOTE'
           set -euo pipefail
           fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$#" == 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || fail stage_mismatch
+          expected_stage_commit="$1"
           cd /opt/warehub/stage || fail stage_mismatch
           exec 9</opt/warehub/.stage-deploy.lock
           flock -sn 9 || fail stage_busy
@@ -60,7 +71,7 @@ jobs:
             awk -F= -v key="$1" '$1 == key {n++; value=substr($0, index($0, "=")+1)}
                 END {if (n == 1 && value != "") print value; else exit 1}' "$state"
           }
-          [[ "$(read_state SOURCE_COMMIT_SHA)" == 831f4d1ba78791541e49bff19d856efdbe8d8a5e ]] || fail stage_mismatch
+          [[ "$(read_state SOURCE_COMMIT_SHA)" == "$expected_stage_commit" ]] || fail stage_mismatch
           runtime() {
             local role="$1" expected="$2" id image
             id="$(docker ps --filter label=com.docker.compose.project=warehub-stage \

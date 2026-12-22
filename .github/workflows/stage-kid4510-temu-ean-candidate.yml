@@ -1,0 +1,184 @@
+name: Read one Stage TEMU EAN candidate for KID 4510
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_stage_commit:
+        description: Exact owner-approved, already deployed WareHub Stage commit (40 lowercase hex)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-deploy
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    if: github.repository == 'AutomatonSoft/WareHub' && github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.WAREHUB_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 2
+    environment: stage
+    steps:
+      - name: Read the exact Stage item and one free company-pool candidate
+        shell: bash
+        env:
+          STAGE_SSH_HOST: ${{ vars.STAGE_SSH_HOST }}
+          STAGE_SSH_USER: ${{ vars.STAGE_SSH_USER }}
+          STAGE_SSH_PORT: ${{ vars.STAGE_SSH_PORT }}
+          EXPECTED_STAGE_COMMIT: ${{ inputs.expected_stage_commit }}
+          STAGE_DEPLOY_PATH: ${{ vars.STAGE_DEPLOY_PATH }}
+          STAGE_SSH_KNOWN_HOSTS: ${{ secrets.STAGE_SSH_KNOWN_HOSTS }}
+          STAGE_SSH_KEY_SECRET: ${{ secrets.STAGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$EXPECTED_STAGE_COMMIT" =~ ^[0-9a-f]{40}$ &&
+             "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
+             "$STAGE_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ &&
+             "$STAGE_SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ &&
+             "$STAGE_SSH_PORT" =~ ^[0-9]{1,5}$ &&
+             -n "$STAGE_SSH_KNOWN_HOSTS" && -n "$STAGE_SSH_KEY_SECRET" ]] ||
+            fail configuration_unavailable
+          (( 10#$STAGE_SSH_PORT >= 1 && 10#$STAGE_SSH_PORT <= 65535 )) ||
+            fail configuration_unavailable
+          umask 077
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          printf '%s\n' "$STAGE_SSH_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$key_dir/key"
+          unset STAGE_SSH_KEY_SECRET STAGE_SSH_KNOWN_HOSTS
+
+          # Input is data, already exact ASCII hex; quote again for transport.
+          printf -v remote_command 'bash --noprofile --norc -s -- %q' "$EXPECTED_STAGE_COMMIT"
+          result="" rc=0
+          result="$(timeout 35s ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=8 \
+            -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -i "$key_dir/key" -p "$STAGE_SSH_PORT" -- "$STAGE_SSH_USER@$STAGE_SSH_HOST" \
+            "$remote_command" 2>/dev/null <<'REMOTE'
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$#" == 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || fail stage_mismatch
+          expected_stage_commit="$1"
+          cd /opt/warehub/stage || fail stage_mismatch
+          exec 9</opt/warehub/.stage-deploy.lock
+          flock -sn 9 || fail stage_busy
+          state=.deploy-state.env
+          read_state() {
+            awk -F= -v key="$1" '$1 == key {n++; value=substr($0, index($0, "=")+1)}
+                END {if (n == 1 && value != "") print value; else exit 1}' "$state"
+          }
+          [[ "$(read_state SOURCE_COMMIT_SHA)" == "$expected_stage_commit" ]] || fail stage_mismatch
+          runtime() {
+            local role="$1" expected="$2" id image
+            id="$(docker ps --filter label=com.docker.compose.project=warehub-stage \
+              --filter "label=com.docker.compose.service=$role" --format '{{.ID}}')"
+            [[ "$id" =~ ^[a-f0-9]{12}$ && -n "$expected" ]] || return 1
+            image="$(docker inspect --format '{{.Config.Image}}' "$id")"
+            [[ "$image" == "$expected" ]] || return 1
+            printf '%s' "$id"
+          }
+          services="$(runtime services "$(read_state SERVICES_REF)")" || fail stage_mismatch
+          postgres="$(runtime postgres postgres:16-alpine)" || fail stage_mismatch
+          [[ "$services" != "$postgres" ]] || fail stage_mismatch
+          docker exec -i "$services" python -B - <<'PY'
+          import os
+
+          def fail(code):
+              print(f"status={code}")
+              raise SystemExit(1)
+
+          if os.environ.get("APP_ENV") != "stage" or os.environ.get("POSTGRES_HOST") != "postgres":
+              fail("configuration_unavailable")
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "database_service.settings")
+          import django
+          django.setup()
+          from django.db import DatabaseError, connection, transaction
+          from django.db.models import Q
+          from django.db.models.functions import Trim
+          from database.ean_ownership import canonical_gtin, ean_fields, gtin_aliases, normalized_ean
+          from database.models import EANPool, Ean, EanStatus, Kid, ProductAttributes, TemuEanAllocation
+          from database.temuflow_ean_allocation import _has_catalog_or_usage_alias, _target_is_distinct
+
+          KID = 4510
+          SOURCE = "4062292005305"
+          if (connection.vendor != "postgresql" or connection.settings_dict.get("HOST") != "postgres"
+                  or str(connection.settings_dict.get("PORT") or "5432") != "5432"
+                  or not os.environ.get("POSTGRES_DB")
+                  or connection.settings_dict.get("NAME") != os.environ["POSTGRES_DB"]):
+              fail("configuration_unavailable")
+
+          def other_owner(value, exclude_kid=None):
+              fields = ean_fields(Ean)
+              owners = Ean.objects.annotate(**{f"owned_{f}": Trim(f) for f in fields})
+              if exclude_kid is not None:
+                  owners = owners.exclude(kid_id=exclude_kid)
+              match = Q()
+              for field in fields:
+                  match |= Q(**{f"owned_{field}__in": gtin_aliases(value)})
+              return owners.filter(match).exists()
+
+          selected = None
+          examined = 0
+          conflicts = 0
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                      cursor.execute("SET LOCAL statement_timeout = '1500ms'")
+                      cursor.execute("SET LOCAL lock_timeout = '200ms'")
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '5000ms'")
+                  if not Kid.objects.filter(pk=KID, account="JV", archived=False).exists():
+                      fail("kid_not_eligible")
+                  row = Ean.objects.filter(kid_id=KID).first()
+                  quantity = ProductAttributes.objects.filter(kid_id=KID).values_list("quantity", flat=True).first()
+                  if (row is None or normalized_ean(row.main_ean_jv) != SOURCE
+                          or type(quantity) is not int or not 0 < quantity <= 10_000_000
+                          or other_owner(SOURCE, exclude_kid=KID)):
+                      fail("identity_or_stock_unverified")
+                  if (normalized_ean(row.temu) or EanStatus.objects.filter(ean_id=KID, temu=True).exists()
+                          or TemuEanAllocation.objects.filter(kid_id=KID).exists()):
+                      fail("existing_temu_identity")
+                  # The exact free-status predicate has an existing index.
+                  # Observe at most 32 rows; never expose rejected candidates.
+                  candidates = EANPool.objects.filter(
+                      status="free", reserved_by="", reserved_at__isnull=True, used_at__isnull=True,
+                      ean__regex=r"^[0-9]{13}$",
+                  ).order_by("pk").values_list("pk", "ean")[:32]
+                  for pool_id, value in candidates:
+                      examined += 1
+                      target = canonical_gtin(value)
+                      if (target is None or target == canonical_gtin(SOURCE)
+                              or not _target_is_distinct(row, target) or other_owner(value)
+                              or EANPool.objects.annotate(code=Trim("ean")).filter(code__in=gtin_aliases(value))
+                                 .exclude(pk=pool_id).exclude(status="free").exists()
+                              or TemuEanAllocation.objects.filter(Q(pool_id=pool_id) | Q(temu_ean=value)).exists()
+                              or _has_catalog_or_usage_alias(value)):
+                          conflicts += 1
+                          continue
+                      selected = pool_id, value
+                      break
+                  # Explicitly rollback this read-only snapshot even on success.
+                  transaction.set_rollback(True)
+          except DatabaseError:
+              fail("read_unverified")
+          if selected is None:
+              fail("no_locally_clear_candidate")
+          pool_id, value = selected
+          print(f"status=200 kid={KID} account=JV available_quantity={quantity} source_ean={SOURCE} "
+                f"pool_id={pool_id} target_ean={value} examined={examined} local_conflicts={conflicts} local_clear=true")
+          PY
+          REMOTE
+          )" || rc=$?
+          success='^status=200 kid=4510 account=JV available_quantity=[1-9][0-9]{0,7} source_ean=4062292005305 pool_id=[1-9][0-9]{0,18} target_ean=[0-9]{13} examined=([1-9]|[12][0-9]|3[0-2]) local_conflicts=([0-9]|[12][0-9]|3[01]) local_clear=true$'
+          if (( rc == 0 )) && [[ "$result" =~ $success ]]; then
+            printf '%s\n' "$result"
+          elif [[ "$result" =~ ^status=(stage_mismatch|stage_busy|configuration_unavailable|kid_not_eligible|identity_or_stock_unverified|existing_temu_identity|read_unverified|no_locally_clear_candidate)$ ]]; then
+            printf '%s\n' "$result"
+            exit 1
+          else
+            fail read_unavailable
+          fi
