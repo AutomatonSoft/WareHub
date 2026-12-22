@@ -2867,6 +2867,11 @@ class UploadImagesToFtpAPIView(APIView):
     permission_classes = [SessionRolePermission]
 
     def post(self, request):
+        from jv_services.shopware_legacy_guard import legacy_jv_write_blocked
+        site_key = str(request.query_params.get("site_key") or request.data.get("site_key") or "").strip().upper()
+        site = str(request.query_params.get("site") or request.data.get("site") or "").strip().upper()
+        if (site == "JV" or site_key.startswith("JV_") or not site and not site_key) and legacy_jv_write_blocked("JV", site_key):
+            return Response({"code": "shopware_legacy_jv_upload_blocked"}, status=409)
         uploaded_files = collect_uploaded_files(request, field_names=("images", "files", "image", "photo_files"))
         source_urls = _normalize_remote_source_urls(request.data.get("source_urls") if hasattr(request, "data") else None)
         source_urls = list(dict.fromkeys(source_urls))
@@ -2894,8 +2899,6 @@ class UploadImagesToFtpAPIView(APIView):
             uploaded_files = remote_files + uploaded_files
         if not uploaded_files:
             return Response({"detail": "No image files provided."}, status=status.HTTP_400_BAD_REQUEST)
-        site_key = str(request.query_params.get("site_key") or request.data.get("site_key") or "").strip().upper()
-        site = str(request.query_params.get("site") or request.data.get("site") or "").strip().upper()
         ean = str(request.query_params.get("ean") or request.data.get("ean") or "").strip()
         artikelnr = str(request.query_params.get("artikelnr") or request.data.get("artikelnr") or "").strip()
         image_role = str(request.query_params.get("image_role") or request.data.get("image_role") or "main").strip().lower()

@@ -26,10 +26,18 @@ class ScalarCreateMappings:
     manufacturer_id: str
     delivery_time_id: str
     product_wide_references_approved: bool
+    expected_tax_rate: Decimal = Decimal("-1")
+    delivery_min: int = -1
+    delivery_max: int = -1
+    delivery_unit: str = ""
 
     def __post_init__(self):
         if (self.product_wide_references_approved is not True
-                or not all(_valid_id(v) for v in (self.tax_id, self.manufacturer_id, self.delivery_time_id))):
+                or not all(_valid_id(v) for v in (self.tax_id, self.manufacturer_id, self.delivery_time_id))
+                or not isinstance(self.expected_tax_rate, Decimal) or not self.expected_tax_rate.is_finite()
+                or not 0 <= self.expected_tax_rate <= 100
+                or type(self.delivery_min) is not int or type(self.delivery_max) is not int
+                or not 0 <= self.delivery_min <= self.delivery_max or self.delivery_unit not in ("hour", "day", "week", "month", "year")):
             raise ValueError("Exact product-wide tax, manufacturer and delivery bindings required")
 
 
@@ -157,7 +165,7 @@ def verified_scalar_readback(expected: dict, actual: object, *, visibility_total
             and all(actual.get(key) == expected[key] for key in _FIELDS if key != "price"))
 
 
-def _reserve(pilot: LocalizedPilot, payload: bytes):
+def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: str, approved_recipe_digest: str):
     from datetime import UTC, datetime
     from django.db import IntegrityError, transaction
     from database.models import IdempotencyRecord
@@ -171,6 +179,7 @@ def _reserve(pilot: LocalizedPilot, payload: bytes):
             return tuple(IdempotencyRecord.objects.create(
                 scope="shopware.stage.jv.inactive.scalar.once", idem_key=key, request_hash=evidence,
                 state="processing", expires_at=datetime(9999, 1, 1, tzinfo=UTC),
+                response_payload={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest},
             ) for key in sorted(keys))
     except IntegrityError:
         raise StageReadError("shopware_inactive_scalar_create_already_claimed") from None
@@ -184,8 +193,11 @@ class ShopwareStageInactiveScalarCreator:
     def create_once(
         self, *, pilot: LocalizedPilot, mappings: ScalarCreateMappings, read_credential: StageReadCredentials,
         write_credential: StageReadCredentials, manufacturer_number: str, price: ApprovedPrice,
-        stock: int, content: LocalizedContent,
+        stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
     ) -> InactiveScalarCreateResult:
+        if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in (approved_policy_digest, approved_recipe_digest)):
+            raise StageReadError("shopware_owner_policy_fingerprint_required")
         if read_credential.client_id == write_credential.client_id:
             raise StageReadError("shopware_separate_write_identity_required")
         reader = ShopwareStageReader(read_credential, enabled=True)
@@ -200,7 +212,17 @@ class ShopwareStageInactiveScalarCreator:
         bearer = _write_access_token(write_credential)
         for resource, item in ((Resource.TAX, mappings.tax_id), (Resource.MANUFACTURER, mappings.manufacturer_id),
                                (Resource.DELIVERY_TIME, mappings.delivery_time_id)):
-            reader._detail_with_bearer(bearer, resource, item)
+            reference = reader._detail_with_bearer(bearer, resource, item)
+            if resource is Resource.TAX:
+                rate = reference.get("taxRate")
+                if type(rate) not in (int, float) or Decimal(str(rate)) != mappings.expected_tax_rate:
+                    raise StageReadError("shopware_scalar_tax_rate_mismatch")
+            if resource is Resource.DELIVERY_TIME and (
+                type(reference.get("min")) is not int or type(reference.get("max")) is not int
+                or (reference["min"], reference["max"], reference.get("unit")) !=
+                   (mappings.delivery_min, mappings.delivery_max, mappings.delivery_unit)
+            ):
+                raise StageReadError("shopware_scalar_delivery_semantics_mismatch")
         if (
             _exact_product_http(pilot, bearer) is not None
             or _search_total(bearer, Resource.PRODUCT, field="productNumber", value=pilot.article)
@@ -208,7 +230,8 @@ class ShopwareStageInactiveScalarCreator:
                    for ean in _equivalent_eans(pilot.ean))
         ):
             raise StageReadError("shopware_inactive_scalar_create_exact_absence_unverified")
-        records = _reserve(pilot, payload)
+        records = _reserve(pilot, payload, approved_policy_digest=approved_policy_digest,
+                           approved_recipe_digest=approved_recipe_digest)
         try:
             _exact_product_http(pilot, bearer, payload=payload)
             actual = _exact_product_http(pilot, bearer)
@@ -216,17 +239,78 @@ class ShopwareStageInactiveScalarCreator:
             if not verified_scalar_readback(expected, actual, visibility_total=visibility):
                 raise StageReadError("shopware_scalar_readback_unverified")
         except StageReadError:
-            for record in records:
-                record.state = "unknown"
-                record.error_code = "shopware_inactive_scalar_outcome_unknown"
-                record.save(update_fields=["state", "error_code", "updated_at"])
+            _terminal(records, state="unknown", error="shopware_inactive_scalar_outcome_unknown",
+                      response={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest})
             raise StageReadError("shopware_inactive_scalar_outcome_unknown") from None
-        for record in records:
-            record.state = "completed"
-            record.response_payload = {
-                "phase": "inactive_scalar_confirmed", "product_id": pilot.product_id,
-                "association_progress": dict.fromkeys(_DEFERRED, "pending"),
-                "activation_allowed": False,
-            }
-            record.save(update_fields=["state", "response_payload", "updated_at"])
+        _terminal(records, state="completed", response={
+            "phase": "inactive_scalar_confirmed", "product_id": pilot.product_id,
+            "association_progress": dict.fromkeys(_DEFERRED, "pending"),
+            "owner_policy_digest": approved_policy_digest,
+            "activation_allowed": False,
+        })
         return InactiveScalarCreateResult(pilot.product_id)
+
+
+def _terminal(records, *, state: str, response: dict | None = None, error: str = "") -> None:
+    """One atomic commit for all product/article/EAN identity claims."""
+    from django.db import transaction
+    from database.models import IdempotencyRecord
+    with transaction.atomic(durable=True):
+        changed = IdempotencyRecord.objects.filter(
+            pk__in=[record.pk for record in records], state="processing",
+        ).update(state=state, error_code=error, response_payload=response or {})
+        if changed != len(records):
+            raise StageReadError("shopware_scalar_terminal_evidence_unverified")
+
+
+def reconcile_inactive_scalar(
+    *, pilot: LocalizedPilot, read_credential: StageReadCredentials, mappings: ScalarCreateMappings,
+    manufacturer_number: str, price: ApprovedPrice, stock: int, content: LocalizedContent, approved_policy_digest: str, approved_recipe_digest: str,
+) -> InactiveScalarCreateResult:
+    """Only exact current Stage evidence may resolve an ambiguous durable claim."""
+    from django.db import transaction
+    from database.models import IdempotencyRecord
+
+    keys = (f"product:{pilot.product_id}", f"article:{pilot.article.casefold()}", f"ean:{pilot.ean.zfill(14)}")
+    scope = "shopware.stage.jv.inactive.scalar.once"
+    if not transaction.get_autocommit() or not all(
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+        for value in (approved_policy_digest, approved_recipe_digest)
+    ):
+        raise StageReadError("shopware_scalar_reconciliation_unavailable")
+    reader = ShopwareStageReader(read_credential, enabled=True)
+    current = list(IdempotencyRecord.objects.filter(scope=scope, idem_key__in=keys, state__in=("processing", "unknown")))
+    if len(current) != 3:
+        raise StageReadError("shopware_scalar_no_pending_reconciliation")
+    target, = read_stage_site_targets(reader, {pilot.site_key: pilot.domain})
+    if (target.locale_code, target.currency_code) != (pilot.locale_code, pilot.currency_code):
+        raise StageReadError("shopware_scalar_locale_currency_mismatch")
+    expected = build_inactive_scalar_body(
+        pilot=pilot, target=target.binding.target, mappings=mappings, manufacturer_number=manufacturer_number,
+        price=price, stock=stock, content=content,
+    )
+    digest = hashlib.sha256(_exact_json(expected).encode("utf-8")).hexdigest()
+    if any(record.request_hash != digest or record.response_payload.get("owner_policy_digest") != approved_policy_digest
+           or record.response_payload.get("owner_recipe_digest") != approved_recipe_digest
+           for record in current):
+        raise StageReadError("shopware_scalar_reconciliation_fingerprint_mismatch")
+    bearer = reader._token()
+    actual = _exact_product_http(pilot, bearer)
+    if actual is None or not verified_scalar_readback(
+        expected, actual, visibility_total=_search_total(bearer, Resource.VISIBILITY, field="productId", value=pilot.product_id),
+    ):
+        raise StageReadError("shopware_scalar_outcome_still_unknown")
+    with transaction.atomic(durable=True):
+        changed = IdempotencyRecord.objects.filter(
+            scope=scope, idem_key__in=keys, request_hash=digest, state__in=("processing", "unknown"),
+            response_payload__owner_policy_digest=approved_policy_digest,
+            response_payload__owner_recipe_digest=approved_recipe_digest,
+        ).update(state="completed", error_code="", response_payload={
+            "phase": "inactive_scalar_confirmed", "product_id": pilot.product_id,
+            "association_progress": dict.fromkeys(_DEFERRED, "pending"),
+            "owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
+            "activation_allowed": False,
+        })
+        if changed != 3:
+            raise StageReadError("shopware_scalar_reconciliation_claim_changed")
+    return InactiveScalarCreateResult(pilot.product_id)

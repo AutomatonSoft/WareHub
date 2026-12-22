@@ -329,6 +329,9 @@ def _xl_public_base_for_site_key(site_key: str) -> str:
 
 
 def _ensure_config_for_site_key(site_key: str, *, leaf_dir: str) -> tuple[str, int, str, str, list[str], str, str, bool, bool, int]:
+    from jv_services.shopware_legacy_guard import legacy_jv_write_blocked
+    if str(site_key or "").strip().upper().startswith("JV_") and legacy_jv_write_blocked("JV", site_key):
+        raise ValueError("shopware_legacy_jv_write_blocked")
     key_norm = (site_key or "").strip().upper()
     is_jv_site = key_norm.startswith("JV_")
     is_xl_site = key_norm in XL_SITE_PUBLIC_DOMAINS

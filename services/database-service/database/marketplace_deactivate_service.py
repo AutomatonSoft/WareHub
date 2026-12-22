@@ -589,6 +589,10 @@ def _ensure_local_jv_product_from_snapshot(*, snapshot: dict, fallback_ean: str,
 
 
 def _apply_jv_deactivate(*, ean: str, site_key: str, inactive: bool, actor: str) -> dict:
+    from jv_services.shopware_legacy_guard import legacy_jv_write_blocked
+    if legacy_jv_write_blocked("JV", site_key):
+        return {"ok": False, "site_key": site_key, "channel": "JV", "status_code": 409,
+                "details": {"code": "shopware_legacy_jv_write_blocked"}}
     product, db_config, source_first_error = _ensure_local_jv_product_from_source(
         ean=ean,
         site_key=site_key,
@@ -648,6 +652,10 @@ def _apply_jv_deactivate(*, ean: str, site_key: str, inactive: bool, actor: str)
 
 
 def _apply_jv_sofort_deactivate(*, ean: str, site_key: str, inactive: bool, actor: str) -> dict:
+    from jv_services.shopware_legacy_guard import legacy_jv_write_blocked
+    if legacy_jv_write_blocked("JV", site_key):
+        return {"ok": False, "site_key": site_key, "channel": "JV", "status_code": 409,
+                "details": {"code": "shopware_legacy_jv_write_blocked"}}
     db_config = source_db_config_for_site("JV", site_key=site_key)
     if not db_config:
         return {

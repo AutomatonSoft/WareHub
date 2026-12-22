@@ -15,7 +15,7 @@ from test_shopware_localized_pilot_pure import CONTENT, PILOT, TARGET, uid
 
 
 ARGS = dict(
-    pilot=PILOT, target=TARGET, mappings=ScalarCreateMappings(uid(20), uid(21), uid(22), True),
+    pilot=PILOT, target=TARGET, mappings=ScalarCreateMappings(uid(20), uid(21), uid(22), True, Decimal("19"), 2, 5, "day"),
     manufacturer_number="JVM4069943933444", stock=0, content=CONTENT,
     price=ApprovedPrice(Decimal("76.989"), Decimal("64.70"), True),
 )

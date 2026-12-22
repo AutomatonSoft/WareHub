@@ -144,3 +144,39 @@ and gallery objects that require exact product/channel/media links. Preserve
 missing legacy field mappings as blockers rather than turn on a partial
 product. This code has no UI, route, worker, configuration or credential setup.
 No actual Shopware writes have been executed.
+
+## Pinned Stage CREATE and explicit inactive completion
+
+Existing JV `products/create-and-push/` understands three explicit Shopware
+envelopes: `shopware_inactive_create` (scalar CREATE),
+`shopware_reconcile_scalar` (read-only source evidence to resolve an uncertain
+scalar claim), and `shopware_complete_step` (one named ordered phase). No
+Shopware request is attempted unless the separately approved Stage provider
+mode, backend-bridged administrator session, exact WareHub stage Origin, and
+Django CSRF validation pass. The owner hash binds identity, site/channel and
+language/locale/currency, mappings including tax rate and delivery range/unit,
+exact scalar payload, and complete association recipe. Other fields are not
+silently discarded. Stage write permissions and actual site configuration
+are not enabled by the source change.
+
+Follow the scalar readback with exact categories, site-scoped main category,
+ordered ProductMedia records, verified cover link, explicit locale steps,
+and lastly a visibility association. Before every phase, validate the same
+inactive exact leaf product, currently approved mapping, and prior durable
+evidence. Never overwrite an existing unreviewed association/link or add
+visibility if the complete Shopware alias metadata differs from the approved
+channel-domain set. Test source code uses distinct per-phase locks and exact
+readback; an unknown result does not retry or advance. No path enables
+`active`, and completed associations are not a storefront publication.
+Automatic media upload, legacy HTML/SEO/advanced-price and other unreviewed
+fields are outside the approved recipe; missing mappings remain blockers.
+
+An optional separately activated Stage migrated-site fence blocks old local/
+source mutations, unstamped legacy batch/create items, direct JV/Sofort
+toggles, and site-specific FTP (including unscoped default uploads when the
+fence cannot infer a site). Default-off preserves all current paths. Shared
+legacy readers and other marketplaces are unchanged. This is not the complete
+regional cutover: legacy read models still need proper Shopware switching,
+media ingestion needs its own controls, and no real writes, provider toggle or
+deployment were performed. Schedule an isolated owner-approved write window
+only after the instance role and exact approved bindings are verified.

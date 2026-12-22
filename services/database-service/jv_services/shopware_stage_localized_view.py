@@ -1,6 +1,8 @@
 """Default-off existing JV update-route branch for one isolated Stage pilot."""
 from datetime import UTC, datetime
 import hashlib
+import hmac
+import re
 import json
 import os
 
@@ -9,6 +11,7 @@ from rest_framework.response import Response
 
 from database.models import IdempotencyRecord
 from .shopware_stage_localized import LocalizedPilot, ShopwareStageLocalizedWriter, parse_plain_content
+from .shopware_stage_pilot_auth import stage_admin_with_csrf
 from .shopware_stage_read import ShopwareStageReader, StageReadCredentials, StageReadError
 from .source_config import jv_site_catalog
 
@@ -30,8 +33,7 @@ def _unique_fields(pairs):
 def apply_shopware_localized_pilot(request, ean: str) -> Response:
     if os.getenv("APP_ENV") != "stage" or os.getenv("JV_SHOPWARE_STAGE_PROVIDER", "") != "shopware-localized-pilot":
         return Response({"code": "shopware_localized_pilot_disabled"}, status=503)
-    session = getattr(request, "session", {})
-    if session.get("role") != "admin" or not str(session.get("user") or "").strip():
+    if not stage_admin_with_csrf(request):
         return Response({"code": "shopware_pilot_admin_session_required"}, status=403)
     body = request.data
     try:
@@ -56,6 +58,14 @@ def apply_shopware_localized_pilot(request, ean: str) -> Response:
         return Response({"code": "shopware_exact_pilot_configuration_required"}, status=503)
     if request.query_params.get("site_key") != pilot.site_key or ean != pilot.article:
         return Response({"code": "shopware_pilot_target_not_approved"}, status=403)
+
+    expected = os.getenv("JV_SHOPWARE_STAGE_LOCALIZED_SHA256", "")
+    bound = {"site_key": pilot.site_key, "article": pilot.article, "ean": pilot.ean, "product_id": pilot.product_id,
+             "channel_id": pilot.sales_channel_id, "language_id": pilot.language_id, "currency_id": pilot.currency_id,
+             "locale_code": pilot.locale_code, "currency_code": pilot.currency_code, "fields": content.fields()}
+    encoded = json.dumps(bound, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not hmac.compare_digest(hashlib.sha256(encoded).hexdigest(), expected):
+        return Response({"code": "shopware_localized_payload_not_owner_approved"}, status=403)
 
     reservation = None
 

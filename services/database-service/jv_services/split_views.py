@@ -55,6 +55,15 @@ class JVDeliveryOptionsAPIView(_ForcedSiteMixin, _BaseJVDeliveryOptionsAPIView):
 class JVProductCreateAndPushAPIView(_ForcedSiteMixin, _BaseJVProductCreateAndPushAPIView):
     forced_site = ImportedProduct.Site.JV
 
+    def post(self, request, *args, **kwargs):
+        if isinstance(request.data, dict) and (
+            any(marker in request.data for marker in ("shopware_inactive_create", "shopware_complete_step", "shopware_reconcile_scalar"))
+        ):
+            from .shopware_stage_create_view import apply_pinned_shopware_create
+
+            return apply_pinned_shopware_create(request)
+        return super().post(request, *args, **kwargs)
+
 class JVLocalProductByEANAPIView(_ForcedSiteMixin, _BaseJVLocalProductByEANAPIView):
     forced_site = ImportedProduct.Site.JV
 

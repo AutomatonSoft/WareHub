@@ -40,7 +40,7 @@ class Resource(str, Enum):
 
 _FIELDS = MappingProxyType({
     Resource.PRODUCT: ("id", "productNumber", "ean", "active", "parentId", "taxId", "manufacturerId",
-                       "deliveryTimeId", "coverId", "categoryIds"),
+                       "deliveryTimeId", "coverId", "categoryIds", "childCount"),
     Resource.CATEGORY: ("id", "parentId", "name", "active", "visible"),
     Resource.MAIN_CATEGORY: ("id", "salesChannelId", "productId", "categoryId"),
     Resource.SALES_CHANNEL: ("id", "name", "active", "languageId", "currencyId", "navigationCategoryId"),
