@@ -16,7 +16,8 @@ from ..application.temuflow_pending_admission import PendingIntakeAdmission, Pen
 from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft, stock_only_warehub_intake, valid_gtin
 from ..infra.temuflow_frozen_submission import PendingFrozenConflict
 from ..infra.http_client import HttpClient, RetryExhaustedError
-from ..infra.settings import settings
+from ..infra.settings import private_setting_file, settings
+from ..infra.temuflow_catalog import CatalogUnavailable, CategoryDraftInvalid, assert_current_category_draft, read_catalog
 from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
 
 
@@ -120,6 +121,7 @@ def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request
 
 class PendingV16Body(ContractModel):
     source_ean: str = Field(pattern=r"^[0-9]{13}$")
+    category_schema_version: str = Field(pattern=r"^[a-f0-9]{16}$")
     draft: TemuflowDraft
 
 
@@ -218,6 +220,29 @@ def submit_allocated_pending_intent(kid_id: int, body: PendingV16Body, request: 
         actor = revalidate_stage_actor(http, authorizations[0], app_env=policy.app_env)
         if not allows_jv_intake(actor, seller=policy.seller, source=policy.source, account=policy.account):
             raise PermissionError
+        # Separate read credentials never pass to TEMU or reach the worker.
+        # The approved operator binds the provider seller FK to the local policy seller alias.
+        if (os.getenv("TEMUFLOW_CATALOG_READ_ENABLED") != "1"
+                or os.getenv("TEMUFLOW_CATALOG_JV_POLICY_SELLER") != policy.seller):
+            raise HTTPException(503, "TEMUFLOW_CATEGORY_CATALOG_UNAVAILABLE")
+        try:
+            schema = read_catalog(
+                key=private_setting_file("TEMUFLOW_CATALOG_KEY_FILE", limit=515),
+                seller_id=os.getenv("TEMUFLOW_CATALOG_JV_SELLER_ID", ""),
+                category_id=draft.category_id,
+            )
+            assert_current_category_draft(schema, draft, body.category_schema_version)
+        except CatalogUnavailable:
+            raise HTTPException(503, "TEMUFLOW_CATEGORY_CATALOG_UNAVAILABLE") from None
+        except CategoryDraftInvalid as exc:
+            raise HTTPException(422, str(exc)) from None
+        # Recheck the private exact one-item pin without writes independently
+        # of the browser preflight. Allocation itself rechecks again in-lock.
+        try:
+            if not _authoritative_allocation_eligible(http, kid_id, body.source_ean):
+                raise HTTPException(409, "TEMUFLOW_ALLOCATION_NOT_ELIGIBLE")
+        except (httpx.HTTPError, RetryExhaustedError, ValueError):
+            raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
         # Pending admission checks the verified employee/policy before the private alloc callback.
         snapshot = {}
         def read_allocated(kid: int) -> dict:

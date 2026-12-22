@@ -105,7 +105,7 @@ export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: T
   const value = await request<unknown>(`${base}/catalog/categories`, { signal });
   if (!obj(value) || value.tree !== "AVAILABLE" || !isFreshTemuCatalogObservation(value.observed_at)
       || typeof value.observed_at !== "string" || !Array.isArray(value.categories)
-      || value.categories.length > 5000 || !value.categories.every(categoryRow)) return null;
+      || value.categories.length > 10000 || !value.categories.every(categoryRow)) return null;
   const rows = value.categories as TemuCategory[];
   return new Set(rows.map(row => row.category_id)).size === rows.length ? { rows, observedAt: value.observed_at } : null;
 }
@@ -113,13 +113,13 @@ export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: T
 function attributeRow(value: unknown): value is TemuAttribute {
   if (!obj(value) || typeof value.key !== "string" || !TEMU_ID.test(value.key)
       || !text(value.name) || typeof value.required !== "boolean"
-      || !(value.control_type === null || text(value.control_type, 64))
-      || !Array.isArray(value.allowed_values) || value.allowed_values.length > 500
+      || !(value.control_type === null || typeof value.control_type === "number" && Number.isSafeInteger(value.control_type))
+      || !Array.isArray(value.allowed_values) || value.allowed_values.length > 1000
       || !value.allowed_values.every(entry => obj(entry) && text(entry.id,128) && text(entry.value))) return false;
   return new Set(value.allowed_values.map(entry => entry.id)).size === value.allowed_values.length
     && new Set(value.allowed_values.map(entry => entry.value)).size === value.allowed_values.length
     && "units" in value && "depends_on" in value
-    && (value.input_kind === undefined || value.input_kind === "unsupported" || value.input_kind === "single_select");
+    && (value.input_kind === "unsupported" || value.input_kind === "single_select");
 }
 
 export async function loadTemuCategorySchema(id: string, signal: AbortSignal): Promise<TemuCategorySchema | null> {

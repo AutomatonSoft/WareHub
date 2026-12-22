@@ -5,9 +5,9 @@ import { Input } from "../../components/ui/input";
 import { useLanguage } from "../use-labels";
 
 export type TemuCategory = { category_id: string; name: string; parent_id: string | null; selectable: boolean; schema_version: string | null };
-export type TemuAttribute = { key: string; name: string; required: boolean; control_type: string | null;
+export type TemuAttribute = { key: string; name: string; required: boolean; control_type: number | null;
   allowed_values: Array<{id: string; value: string}>; units: unknown; depends_on: unknown;
-  input_kind?: "unsupported" | "single_select" };
+  input_kind: "unsupported" | "single_select" };
 export type TemuCategorySchema = {
   category_id: string;
   schema_version: string;
