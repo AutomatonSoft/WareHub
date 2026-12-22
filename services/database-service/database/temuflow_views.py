@@ -36,11 +36,12 @@ class TemuflowInventorySnapshotAPIView(APIView):
     def get(self, request, pk):
         ean_fields = [f"ean__{name}" for name in self._EAN_FIELDS]
         row = get_object_or_404(
-            Kid.objects.values("pk", "product_attributes__quantity", *ean_fields), pk=pk,
+            Kid.objects.values("pk", "account", "product_attributes__quantity", *ean_fields), pk=pk,
         )
         return Response({
             "schema": "warehub-inventory-v1",
             "kid_id": row["pk"],
+            "account": row["account"],
             "eans": sorted({row[name].strip() for name in ean_fields if row[name] and row[name].strip()}),
             "available_quantity": row["product_attributes__quantity"],
         }, headers={"Cache-Control": "no-store"})

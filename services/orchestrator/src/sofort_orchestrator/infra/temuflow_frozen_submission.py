@@ -61,6 +61,7 @@ def freeze_submission(
     if (
         trusted_inventory.get("schema") != "warehub-inventory-v1"
         or type(trusted_inventory.get("kid_id")) is not int or trusted_inventory["kid_id"] != kid
+        or trusted_inventory.get("account") not in ("JV", "XL", "CH")
         or not valid_available_quantity(trusted_inventory.get("available_quantity"))
         or not isinstance(eans := trusted_inventory.get("eans"), list)
         or not all(isinstance(ean, str) for ean in eans)
@@ -79,7 +80,7 @@ def freeze_submission(
                              availability=trusted_inventory["available_quantity"])
     frozen = _freeze({
         "schema": "warehub-create-intent-v1", "seller": seller, "namespace": namespace,
-        "inventory": {"kid_id": kid, "eans": eans, "available_quantity": trusted_inventory["available_quantity"]},
+        "inventory": {"kid_id": kid, "account": trusted_inventory["account"], "eans": eans, "available_quantity": trusted_inventory["available_quantity"]},
         "request": body,
     })
     request_body = _freeze(body)
