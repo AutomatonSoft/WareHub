@@ -25,5 +25,6 @@ tower-http = { version = "0.6.2", features = ["cors", "request-id", "trace", "fs
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt", "json"] }
 suppaftp = "6.3.0"
+subtle = "2.6.1"
 uuid = { version = "1.15.1", features = ["serde", "v4"] }
 validator = { version = "0.18.1", features = ["derive"] }

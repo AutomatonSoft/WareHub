@@ -216,6 +216,15 @@ async def lifespan(_app: FastAPI):
     otto_publication_scheduler_task: asyncio.Task | None = None
     kaufland_publication_scheduler_task: asyncio.Task | None = None
     configure_runtime_dependencies()
+    record_only_worker_task: asyncio.Task | None = None
+    if settings.app_env == "stage" and settings.temuflow_record_only_worker_enabled:
+        from .api.temuflow_pending_routes import _inventory, _open_existing_store, _read_configured_policy
+        from .application.temuflow_record_only_worker import run_record_only_worker
+
+        record_only_worker_task = asyncio.create_task(run_record_only_worker(
+            read_policy=lambda: _read_configured_policy(allow_disabled=True),
+            open_store=_open_existing_store, read_inventory=_inventory,
+        ))
     if settings.enable_job_worker:
         service = Deps.service
         job_store = Deps.job_store
@@ -300,6 +309,12 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        if record_only_worker_task is not None:
+            record_only_worker_task.cancel()
+            try:
+                await record_only_worker_task
+            except asyncio.CancelledError:
+                pass
         if kaufland_publication_scheduler_task is not None:
             kaufland_publication_scheduler_task.cancel()
             try:

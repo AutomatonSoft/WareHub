@@ -80,6 +80,35 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
       ? undefined
       : Buffer.from(await request.arrayBuffer());
 
+  const pendingPath = request.method === "POST"
+    && /^temuflow\/[1-9][0-9]*\/pending-intake$/.test(normalizeOrchestratorPath(pathPart));
+  if (pendingPath) {
+    if (process.env.APP_ENV !== "stage") {
+      return NextResponse.json({ code: "temuflow_pending_disabled" }, { status: 503 });
+    }
+    if (!authorizationHeader) {
+      return NextResponse.json({ code: "warehub_authentication_required" }, { status: 401 });
+    }
+    try {
+      const response = await fetch(
+        resolveOrchestratorTarget("http://orchestrator:8011/api/v1", pathPart),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: authorizationHeader },
+          body,
+          cache: "no-store",
+          redirect: "error"
+        }
+      );
+      return new NextResponse(await response.text(), {
+        status: response.status,
+        headers: { "content-type": "application/json", "cache-control": "no-store" }
+      });
+    } catch {
+      return NextResponse.json({ code: "temuflow_pending_unavailable" }, { status: 502 });
+    }
+  }
+
   const actor = requiresVerifiedActor(pathPart, request.method)
     ? await verifyActor(authorizationHeader)
     : null;
