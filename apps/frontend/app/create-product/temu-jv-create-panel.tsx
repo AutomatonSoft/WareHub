@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
+import type { TemuTileStatus } from "./publish-sites-dialog";
 import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
 import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
 import { useLanguage } from "../use-labels";
@@ -121,8 +122,9 @@ const ean = (value: unknown) => typeof value === "string" && /^\d{13}$/.test(val
 export type TemuV16Candidate = { kidId: number; sourceEan: string; categorySchemaVersion: string; draft: TemuV16CreateDraft };
 export type TemuV16DraftHandle = { capture: () => TemuV16Candidate | null };
 
-export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifiedChooser, draftHandle }: {
+export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifiedChooser, onChooserStatus, draftHandle }: {
   kidId: number | null; active: boolean; chooserOpen?: boolean; onVerifiedChooser?: () => void;
+  onChooserStatus?: (status: TemuTileStatus) => void;
   draftHandle?: Ref<TemuV16DraftHandle>;
 }) {
   const lang = useLanguage();
@@ -133,10 +135,10 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   // cannot authorize file selection or submission before the effect rechecks.
   const observationEpoch = useMemo(() => ({ kidId, active, chooserOpen }), [kidId, active, chooserOpen]);
   const [observation, setObservation] = useState<{
-    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; failed?: boolean;
+    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean;
   }>();
   const currentObservation = observation?.epoch === observationEpoch ? observation : undefined;
-  const { snapshot, mode, failed = false } = currentObservation ?? {};
+  const { snapshot, mode, modeFailed, failed = false } = currentObservation ?? {};
   const [stockGallery, setStockGallery] = useState<{ kidId: number; photos: string[] }>();
   const [name, setName] = useState("");
   const [descriptionText, setDescription] = useState("");
@@ -248,7 +250,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     if ((!epoch.active && !epoch.chooserOpen) || epoch.kidId === null) return;
     const exactKid = epoch.kidId;
     const stop = new AbortController();
-    function observe(next: { snapshot?: Snapshot; mode?: boolean; failed?: boolean }) {
+    function observe(next: { snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean }) {
       if (!stop.signal.aborted) {
         setObservation(previous => ({
           ...(previous?.epoch === epoch ? previous : { epoch }), ...next,
@@ -256,7 +258,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
       }
     }
     void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true }))
-      .catch(() => observe({ mode: false }));
+      .catch(() => observe({ mode: false, modeFailed: true }));
     void fetchInventoryRowsByKid(exactKid, 1).then(response => {
       if (stop.signal.aborted) return;
       const rows = Array.isArray(response) ? response : response.results ?? [];
@@ -305,6 +307,17 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const remoteUploadAllowed = active && snapshot?.account === "JV" && !failed;
   const ready = (active || chooserOpen) && !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
+  const chooserStatus: TemuTileStatus = kidId === null || failed || modeFailed ? "unavailable"
+    : mode === false ? "disabled"
+    : !snapshot || mode === undefined ? "checking"
+    : snapshot.account !== "JV" ? "unavailable"
+    : !snapshot.sourceEan ? "ean"
+    : !verifiedSchema || !isFreshTemuCatalogObservation(verifiedSchema.observed_at) ? "category"
+    : "unavailable";
+  useEffect(() => {
+    if (chooserOpen) onChooserStatus?.(chooserStatus);
+  }, [chooserOpen, chooserStatus, onChooserStatus]);
+
   useImperativeHandle(draftHandle, () => ({
     capture: () => {
       if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;

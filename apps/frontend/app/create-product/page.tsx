@@ -33,7 +33,7 @@ import { CreateProductEanPoolPanel } from "./create-product-ean-pool-panel";
 import type { CreateProductGalleryItem } from "./create-product-image-gallery";
 import { CREATE_PRODUCT_XL_DEFAULT_SITE_KEY, fetchCreateProductEbayListingDetails } from "./create-product-source-api";
 import { useCreateProductController, type CreateProductSourceDiscovery } from "./use-create-product-controller";
-import { PublishSitesDialog, type PublishSiteOption } from "./publish-sites-dialog";
+import { PublishSitesDialog, type PublishSiteOption, type TemuTileStatus } from "./publish-sites-dialog";
 import type { JvCreateProductFields } from "./jv-create-product-panel";
 import { JvPublishingOptionsPanel, type JvPublishingSelections } from "./jv-publishing-options-panel";
 import type { XlCreateProductDraft } from "./xl-create-product-panel";
@@ -1231,6 +1231,7 @@ export default function CreateProductPage() {
   const temuDraftHandle = useRef<TemuV16DraftHandle>(null);
   const [temuCandidate, setTemuCandidate] = useState<{ value: TemuV16Candidate; expires: number } | null>(null);
   const [selectedTemu, setSelectedTemu] = useState(false);
+  const [temuTileStatus, setTemuTileStatus] = useState<TemuTileStatus>("checking");
   const [temuChooserObservation, setTemuChooserObservation] = useState(0);
   const onVerifiedTemuChooser = useCallback(() => setTemuChooserObservation(count => count + 1), []);
   useEffect(() => {
@@ -2826,6 +2827,7 @@ export default function CreateProductPage() {
     if (publishingBatchRef.current || primaryActionLoading) return;
     setTemuCandidate(null);
     setSelectedTemu(false);
+    setTemuTileStatus("checking");
     setSelectedPublishSiteIds(
       new Set(
         activeTab === "jv"
@@ -3044,7 +3046,7 @@ export default function CreateProductPage() {
         <div hidden={activeTab !== "temu_jv"}>
           <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"}
             chooserOpen={isPublishSitesDialogOpen && activeTab === "jv"}
-            onVerifiedChooser={onVerifiedTemuChooser} draftHandle={temuDraftHandle} />
+            onVerifiedChooser={onVerifiedTemuChooser} onChooserStatus={setTemuTileStatus} draftHandle={temuDraftHandle} />
         </div>
         <PublishSitesDialog
           open={isPublishSitesDialogOpen}
@@ -3058,10 +3060,7 @@ export default function CreateProductPage() {
             eligible: temuCandidate !== null,
             selected: selectedTemu,
             onSelect: setSelectedTemu,
-            onOpen: () => {
-              setIsPublishSitesDialogOpen(false);
-              setActiveTab("temu_jv");
-            },
+            status: temuTileStatus,
           } : undefined}
         />
 
