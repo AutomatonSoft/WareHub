@@ -24,8 +24,6 @@ class HttpClient:
             self._client = httpx.Client(
                 timeout=self._timeout,
                 trust_env=False,
-                follow_redirects=False,
-                verify=True,
                 limits=self._limits,
             )
         return self._client
