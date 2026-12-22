@@ -46,3 +46,19 @@ test("editable gallery is kept across an exact stock refresh, never across KIDs"
   const edited = [{ id: "local", src: "blob:local", isLocal: true }];
   assert.equal(evaluate("list", { items: edited, warehousePhotos: prior.photos }), edited);
 });
+
+test("the common chooser reports only observed blockers and never makes a draft eligible", () => {
+  const verifiedSchema = { observed_at: "fresh" };
+  const base = {
+    kidId: 4510, mode: true, modeFailed: false, failed: false,
+    snapshot: { account: "JV", sourceEan: "4062292005305" }, verifiedSchema,
+    isFreshTemuCatalogObservation: value => value === "fresh",
+  };
+  const reason = changes => evaluate("chooserStatus", { ...base, ...changes });
+  assert.equal(reason({ mode: false }), "disabled");
+  assert.equal(reason({ mode: false, modeFailed: true }), "unavailable");
+  assert.equal(reason({ snapshot: undefined }), "checking");
+  assert.equal(reason({ snapshot: { account: "JV" } }), "ean");
+  assert.equal(reason({ verifiedSchema: null }), "category");
+  assert.equal(reason({}), "unavailable"); // actual eligibility is independently verified
+});
