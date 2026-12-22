@@ -184,6 +184,7 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
             {"draft": {"operation": "update", "description": None, "fulfillment": revised_fulfillment}},
             {"draft": {"operation": "set_source_price", "source_price": {"amount_minor": 999, "vat_rate_bps": 1900}}},
             {"draft": {"operation": "set_stock"}},
+            {"draft": {"operation": "update", "title": "Title-only edit"}},
         ]
         for item in jobs:
             request = {"submission_id": str(uuid4()), **item}
@@ -197,19 +198,21 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
             assert job.result.results[0].data["publication_state"] == "accepted_not_published"
             assert job.result.results[0].data["command_id"]
 
-        assert [item["revision"] for item in writes] == [1, 2, 3, 4]
+        assert [item["revision"] for item in writes] == [1, 2, 3, 4, 5]
         assert writes[0]["product"]["fulfillment"] == fulfillment
         assert writes[1]["changes"] == {"description": None, "fulfillment": revised_fulfillment}
         assert api.get(ROUTE, headers=ACTOR).json()["publication"]["fulfillment"] == revised_fulfillment
         assert writes[0]["product"]["variants"][0]["available_quantity"] == 5
         assert writes[3]["available_quantity"] == 5
+        assert writes[4]["changes"] == {"title": "Title-only edit"}
+        assert api.get(ROUTE, headers=ACTOR).json()["publication"]["fulfillment"] == revised_fulfillment
         queued = api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers)
         assert queued.status_code == 202, queued.text
         job_id = queued.json()["job_id"]
         assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers).json()["job_id"] == job_id
         quantity = 0
         asyncio.run(process(job_id))
-        assert writes[-1] == {"operation": "set_stock", "revision": 5, "variant_id": f"{PRODUCT_ID}:v1", "available_quantity": 0}
+        assert writes[-1] == {"operation": "set_stock", "revision": 6, "variant_id": f"{PRODUCT_ID}:v1", "available_quantity": 0}
         assert store.get_job(job_id=job_id).result.results[0].data["publication_state"] == "accepted_not_published"
         monkeypatch.setattr(service, "temuflow", None)
         assert api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers).status_code == 503
