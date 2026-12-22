@@ -51,6 +51,6 @@ class PendingIntakeAdmission:
         frozen = freeze_submission(
             connection, enabled=policy.enabled, app_env=policy.app_env, seller=policy.seller,
             namespace=policy.namespace, kid=kid, selected_ean=selected_ean, draft_input=draft_input,
-            trusted_inventory=inventory, submitted_by=str(actor.user_id), owner_policy_id=policy.policy_id,
+            trusted_inventory=inventory, submitted_by=str(actor.user_id), owner_policy_id=policy.policy_id, policy_source=policy.source,
         )
         return LocalPendingIntent(frozen.source_revision)

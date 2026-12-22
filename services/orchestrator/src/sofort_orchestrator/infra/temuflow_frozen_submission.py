@@ -22,6 +22,7 @@ CREATE TABLE temuflow_frozen_submission (
     request_body BLOB NOT NULL,
     request_fingerprint TEXT NOT NULL,
     submitted_by TEXT NOT NULL,
+    policy_source TEXT NOT NULL,
     owner_policy_id TEXT NOT NULL,
     PRIMARY KEY (seller, namespace, kid, source_revision),
     UNIQUE (seller, namespace, kid, source_digest)
@@ -45,7 +46,7 @@ class FrozenSubmission:
 def freeze_submission(
     connection: sqlite3.Connection, *, enabled: bool, app_env: str, seller: str, namespace: str,
     kid: int, selected_ean: str, draft_input: dict, trusted_inventory: dict,
-    submitted_by: str, owner_policy_id: str,
+    submitted_by: str, owner_policy_id: str, policy_source: str,
 ) -> FrozenSubmission:
     """Persist once on a pre-provisioned private SQLite store; no queue or transport.
 
@@ -54,7 +55,7 @@ def freeze_submission(
     """
     if enabled is not True or app_env != "stage":
         raise ValueError("TEMUFLOW intent freezing is not enabled on stage")
-    if not _IDENTITY.fullmatch(submitted_by) or not _IDENTITY.fullmatch(owner_policy_id):
+    if not all(_IDENTITY.fullmatch(part) for part in (submitted_by, owner_policy_id, policy_source)):
         raise ValueError("Pending intent requires an authenticated subject and owner policy identity")
     if not _IDENTITY.fullmatch(seller) or not _IDENTITY.fullmatch(namespace) or type(kid) is not int or not 0 < kid < 2**63:
         raise ValueError("Invalid policy source or KID")
@@ -79,7 +80,7 @@ def freeze_submission(
     body = operation_payload(draft, product_id=external_id, revision=1, ean=matched,
                              availability=trusted_inventory["available_quantity"])
     frozen = _freeze({
-        "schema": "warehub-create-intent-v1", "seller": seller, "namespace": namespace,
+        "schema": "warehub-create-intent-v1", "seller": seller, "namespace": namespace, "source": policy_source,
         "inventory": {"kid_id": kid, "account": trusted_inventory["account"], "eans": eans, "available_quantity": trusted_inventory["available_quantity"]},
         "request": body,
     })
@@ -106,6 +107,6 @@ def freeze_submission(
             """SELECT COALESCE(MAX(source_revision), 0)+1 FROM temuflow_frozen_submission
                WHERE seller=? AND namespace=? AND kid=?""", prefix,
         ).fetchone()[0]
-        connection.execute("INSERT INTO temuflow_frozen_submission VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (*prefix, revision, digest, frozen, request_body, fingerprint, submitted_by, owner_policy_id))
+        connection.execute("INSERT INTO temuflow_frozen_submission VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (*prefix, revision, digest, frozen, request_body, fingerprint, submitted_by, policy_source, owner_policy_id))
         return FrozenSubmission(revision, digest, request_body, fingerprint)

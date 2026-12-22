@@ -29,7 +29,7 @@ def conn():
 def freeze(conn, **overrides):
     inputs = dict(enabled=True, app_env="stage", seller="JV", namespace="wh-stage", kid=123,
                   selected_ean=EAN, draft_input=DRAFT, trusted_inventory=SNAPSHOT,
-                  submitted_by="employee-1", owner_policy_id="owner-policy")
+                  submitted_by="employee-1", owner_policy_id="owner-policy", policy_source="warehub")
     return freeze_submission(conn, **(inputs | overrides))
 
 
