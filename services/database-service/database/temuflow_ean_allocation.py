@@ -1,19 +1,16 @@
 """Source-only Stage allocation; trusted employee admission must run before calling."""
 import os
-import re
 
 from django.db import transaction
+from django.db.models.functions import Trim
 from django.utils import timezone
 
-from .ean_ownership import EanOwnershipConflict, assert_ean_available, ean_fields, normalized_ean, unassigned_pool_items
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership, unassigned_pool_items
 from .models import EANPool, Ean, EanStatus, Kid, ProductAttributes, TemuEanAllocation
 
 
-def canonical_gtin(value):
-    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", value) or not int(value):
-        return None
-    check = sum(int(n) * (3 if i % 2 else 1) for i, n in enumerate(reversed(value)))
-    return value.zfill(14) if check % 10 == 0 else None
+class _PoolAliasCommitted(ValueError):
+    pass
 
 
 def _target_is_distinct(row, target):
@@ -22,13 +19,7 @@ def _target_is_distinct(row, target):
 
 
 def _assert_pool_ownership(value, *, kid_id=None):
-    # WareHub already serializes EAN ownership by exact stored string; check
-    # every valid GTIN-length representation of the same numeric identity.
-    gtin = canonical_gtin(value)
-    for length in (8, 12, 13, 14):
-        compact = gtin[-length:]
-        if compact.zfill(14) == gtin:
-            assert_ean_available(compact, kid_id=kid_id)
+    assert_ean_available(value, kid_id=kid_id, all_gtin_aliases=True)
 
 
 @transaction.atomic
@@ -72,12 +63,18 @@ def allocate_warehub_temu_gtin(*, kid_id, source_ean):
         if target is None or target == source or not _target_is_distinct(row, target):
             continue
         try:
-            _assert_pool_ownership(item.ean)
-        except EanOwnershipConflict:
+            with serialize_ean_ownership([item.ean]):
+                _assert_pool_ownership(item.ean)
+                # A generic reservation may win the same slot without an Ean
+                # row yet. Observe it without locking sibling pool rows.
+                if (EANPool.objects.annotate(bare_ean=Trim("ean")).filter(bare_ean__in=gtin_aliases(item.ean))
+                        .exclude(pk=item.pk).exclude(status="free").exists()):
+                    raise _PoolAliasCommitted
+                item.status, item.reserved_by, item.reserved_at = "reserved", reservation, timezone.now()
+                item.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
+                row.temu = item.ean
+                row.save(update_fields=["temu"])
+                return TemuEanAllocation.objects.create(kid=kid, pool=item, source_ean=source_ean, temu_ean=item.ean)
+        except (EanOwnershipConflict, _PoolAliasCommitted):
             continue
-        item.status, item.reserved_by, item.reserved_at = "reserved", reservation, timezone.now()
-        item.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
-        row.temu = item.ean
-        row.save(update_fields=["temu"])
-        return TemuEanAllocation.objects.create(kid=kid, pool=item, source_ean=source_ean, temu_ean=item.ean)
     raise ValueError("No distinct official TEMU EAN was found in the bounded pool selection")

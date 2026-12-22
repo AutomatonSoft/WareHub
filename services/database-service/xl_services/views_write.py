@@ -9,6 +9,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from database.ean_ownership import exclude_temu_allocated_pool_items
 from database.idempotency import (
     build_request_hash,
     claim_or_replay,
@@ -243,7 +244,7 @@ def _localized_xl_create_payload(*, payload: dict, controls: dict, site_key: str
 
 def _take_free_ean_from_pool(*, site: str, site_key: str, actor: str) -> tuple[str | None, str | None]:
     pool_item = (
-        EANPool.objects.select_for_update()
+        exclude_temu_allocated_pool_items(EANPool.objects.select_for_update())
         .filter(status="free")
         .order_by("ean", "id")
         .first()

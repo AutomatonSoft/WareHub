@@ -61,7 +61,7 @@ from .ftp_upload import (
 from .permissions import SessionRolePermission
 from .remote_images import MAX_REMOTE_BATCH_BYTES, MAX_REMOTE_IMAGES, RemoteImageError, download_remote_image
 from .marketplace_ean_mapping_service import MarketplaceEanMappingError, confirm_marketplace_ean_mapping
-from .ean_ownership import assert_ean_available, unassigned_pool_items
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, assert_temu_ean_available, unassigned_pool_items
 from .marketplace_deactivate_service import MarketplaceKidConflict
 from .serializers import (
     EANPoolImportSerializer,
@@ -2583,7 +2583,10 @@ class EANPoolImportAPIView(APIView):
         created = 0
         skipped = 0
         for ean in normalized:
-            _, is_created = EANPool.objects.get_or_create(ean=ean, defaults={"status": "free"})
+            try:
+                _, is_created = EANPool.objects.get_or_create(ean=ean, defaults={"status": "free"})
+            except EanOwnershipConflict:
+                is_created = False
             if is_created:
                 created += 1
             else:
@@ -2705,7 +2708,6 @@ class EANPoolClaimForJobAPIView(APIView):
             other_reserved_field = "reserved_xl" if reservation_family == "jv" else "reserved_jv"
             other_reserved_ean = str(getattr(ean_row, other_reserved_field) or "").strip()
             if reserved_ean and reserved_ean != other_reserved_ean:
-                assert_ean_available(reserved_ean, kid_id=ean_row.kid_id)
                 item = EANPool.objects.select_for_update().filter(ean=reserved_ean).first()
                 if item is None:
                     return Response(
@@ -2715,6 +2717,8 @@ class EANPoolClaimForJobAPIView(APIView):
                         },
                         status=status.HTTP_409_CONFLICT,
                     )
+                assert_temu_ean_available(reserved_ean)
+                assert_ean_available(reserved_ean, kid_id=ean_row.kid_id)
                 return Response(EANPoolSerializer(item).data, status=status.HTTP_200_OK)
 
         item = (
@@ -2743,6 +2747,7 @@ class EANPoolClaimForJobAPIView(APIView):
             item.reserved_at = timezone.now()
             item.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
 
+        assert_temu_ean_available(item.ean)
         assert_ean_available(item.ean, kid_id=ean_row.kid_id if ean_row else None)
         if ean_row is not None:
             setattr(ean_row, reserved_field, item.ean)
@@ -2801,6 +2806,7 @@ class EANPoolMarkUsedAPIView(APIView):
         if pool is None:
             return Response({"detail": "EAN не найден в пуле."}, status=status.HTTP_404_NOT_FOUND)
 
+        assert_temu_ean_available(pool.ean)
         usage, _ = EANUsage.objects.update_or_create(
             ean=pool,
             site=site,

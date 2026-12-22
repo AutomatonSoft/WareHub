@@ -1,5 +1,7 @@
 from uuid import uuid4
 
+from django.db import router, transaction
+
 from django.db.models import (
     Model,
     CASCADE,
@@ -21,8 +23,9 @@ from django.db.models import (
     UUIDField,
 )
 from django.db.models import Q
-from django.db import router
-from .ean_ownership import assert_ean_available, ean_fields, normalized_ean, serialize_ean_ownership
+from .ean_ownership import (
+    EanOwnershipConflict, assert_ean_available, assert_temu_ean_available, ean_fields, normalized_ean, serialize_ean_ownership,
+)
 from .kid_number_utils import normalize_kid_numbers
 
 class Paymant:
@@ -85,15 +88,26 @@ class Ean(Model):
         selected = kwargs.get('update_fields')
         if selected is not None:
             fields = [field for field in fields if field in selected]
-        with serialize_ean_ownership({normalized_ean(getattr(self, field)) for field in fields}, using):
-            previous = type(self).objects.using(using).filter(pk=self.pk).values(*fields).first() if self.pk and fields else None
-            values = {
-                normalized_ean(getattr(self, field)) for field in fields
+        with transaction.atomic(using=using):
+            # Match the allocator ordering: established Ean row, then GTIN ownership slot.
+            previous = (type(self).objects.using(using).select_for_update().filter(pk=self.pk)
+                        .values(*fields).first() if self.pk and fields else None)
+            changes = {
+                field: normalized_ean(getattr(self, field)) for field in fields
                 if previous is None or normalized_ean(previous[field]) != normalized_ean(getattr(self, field))
             }
-            for value in sorted(values - {''}):
-                assert_ean_available(value, kid_id=self.kid_id, using=using)
-            return super().save(*args, **kwargs)
+            if 'temu' in changes and self.kid_id:
+                proof = (TemuEanAllocation.objects.using(using).filter(kid_id=self.kid_id)
+                         .values('temu_ean', 'kid__kid_number').first())
+                if proof and changes['temu'] != proof['temu_ean']:
+                    raise EanOwnershipConflict(proof['temu_ean'], self.kid_id, proof['kid__kid_number'])
+            with serialize_ean_ownership(changes.values(), using):
+                for field, value in changes.items():
+                    if value:
+                        if field != 'temu':
+                            assert_temu_ean_available(value, using=using)
+                        assert_ean_available(value, kid_id=self.kid_id, using=using)
+                return super().save(*args, **kwargs)
 
     kid = OneToOneField(Kid, on_delete=CASCADE, related_name="ean")
     main_ean_jv = CharField(max_length=64, null=True, blank=True)
@@ -334,6 +348,19 @@ class EANPoolStatus:
 
 
 class EANPool(Model):
+    def save(self, *args, **kwargs):
+        using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            existing = (type(self).objects.using(using).select_for_update().filter(pk=self.pk).first()
+                        if self.pk else None)
+            with serialize_ean_ownership([self.ean, existing.ean if existing else ""], using):
+                # The assigned Temu pool row is immutable to ordinary pool flows.
+                # The allocator first reserves it, then records its proof atomically.
+                assert_temu_ean_available(self.ean, using=using)
+                if existing is not None and existing.ean != self.ean:
+                    assert_temu_ean_available(existing.ean, using=using)
+                return super().save(*args, **kwargs)
+
     ean = CharField(max_length=64, unique=True, db_index=True)
     status = CharField(max_length=16, choices=EANPoolStatus.CHOICES, default="free", db_index=True)
     reserved_by = CharField(max_length=150, blank=True, default="")
