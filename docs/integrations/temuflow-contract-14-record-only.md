@@ -26,3 +26,26 @@ This is a source candidate only. Base Stage and production Compose are unchanged
 After separate dormant deployment and provisioning approval, validate fixed image SHAs and actual project/volume identity, backup any existing private journal with all old records and permissions preserved, stop this worker (and pause new pending requests), and run the explicit Stage-only journal provisioner as orchestrator service UID via one-off command: python -m src.sofort_orchestrator.infra.temuflow_journal_provision init for a fresh store, upgrade only for a backed-up known older schema, then verify. It uses only /app/data/temuflow/record-only.sqlite3 and the adjacent private worker lock. It does not contact PostgreSQL or TEMUFLOW and is not called by startup. Do not remove volumes or replace/reset a committed journal on rollback. Standard CI/CD neither installs this overlay nor arms or provisions it. When it is eventually activated, ordinary deploy must preserve its overlay/drain configuration or wait until all claims are resolved.
 
 Smallest approvals: (1) push this exact isolated WareHub branch and open a review PR only, not merge or deploy. (2) separately deploy dormant Stage code and provision the private journal with send off. (3) separately approve one real record-only POST, specifying exact stage URL, seller/source/client, KID/EAN, category, local revision and request fingerprint, after provider 1.4 evidence confirms intake eligibility. That permits only persistence in TEMUFLOW, not Temu CREATE or other writes. Verify source readback/recovery, secure key placement, private journal evidence, other marketplace non-regression, actual Stage roles and CI before arming. All approved employees are intended for JV product intake without individual grants; this candidate still sends only the exact initial pilot pin and is not general rollout.
+
+## WareHub 1.5 split delivery
+
+The shared Create Product and Sofort TEMUFLOW forms collect dispatch and
+transit day types separately. A legacy saved `day_type` populates both
+controls with that same unit, preserving its old representation; the legacy
+job route may still send only a single unit. A real Stage form may be enabled
+by the frontend server's `TEMUFLOW_REAL_PENDING_UI_ENABLED=1`; it uses only the
+authenticated pending-intake route, never the mock status/job routes. It saves
+an immutable local revision; neither this response nor the UI claims a Temu
+submission or publication. Disabled, unknown or unavailable mode does not
+fall back after a real intake failure.
+
+The real form sends `handling_day_type` and `transit_day_type` even when both
+units agree. These keys are mutually exclusive with legacy `day_type`.
+The system pilot pin must specify `contract_version: "1.5.0"` for split terms;
+legacy pins remain 1.4.0. The frozen source records the 1.5 header choice and
+canonical body; the existing request digest, idempotency key and exact body
+checks remain in force. Version 1.5 requires the independent 1.5 capability
+endpoint before a send (never retry against the 1.4 endpoint); the canonical
+provider fingerprint wrapper is unchanged. A new version does not relax JV
+account, claim, owner-policy, duplicate, provider readiness or marketplace
+publication gates. No configuration or real submission is included here.

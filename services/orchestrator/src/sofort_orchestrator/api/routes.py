@@ -38,7 +38,7 @@ from ..domain.models import (
     ReconciliationRequest,
     ReconciliationResponse,
 )
-from ..domain.temuflow import ContractModel, TemuflowDraft, product_identity, valid_gtin
+from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft, product_identity, valid_gtin
 from ..infra.idempotency import SqliteIdempotencyStore
 from ..infra.job_store import SqliteJobStore
 from ..infra.metrics import InMemoryMetrics
@@ -142,6 +142,8 @@ def create_temuflow_job(
     _require_temuflow(request)
     if not settings.enable_job_worker:
         raise HTTPException(503, detail="TEMUFLOW_WORKER_DISABLED")
+    if isinstance(body.draft.fulfillment, SplitFulfillment):
+        raise HTTPException(422, detail="TEMUFLOW_SPLIT_DELIVERY_REQUIRES_REAL_INTAKE")
     if len(body.draft.model_dump_json(exclude_unset=True).encode("utf-8")) > 256 * 1024:
         raise HTTPException(413, detail="BODY_TOO_LARGE")
     if body.draft.operation == "create" and not valid_gtin(body.ean):

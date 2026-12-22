@@ -9,9 +9,10 @@ from uuid import uuid4
 
 import httpx
 
+from ..domain.temuflow import record_only_delivery_contract
 from .temuflow_real_intake_boundary import correlated_readback, provisional_ack
 from ..infra.temuflow_capability import (
-    EVIDENCE_PATH, AutomaticIntakeEvidence, CapabilityUnverified, RecordOnlyBinding, decode_record_only_evidence,
+    RECORD_ONLY_EVIDENCE_PATHS, AutomaticIntakeEvidence, CapabilityUnverified, RecordOnlyBinding, decode_record_only_evidence,
 )
 from ..infra.temuflow_client import (
     _COMMAND_KEY, _COMMAND_KEY_LOOKUP, _REAL_STAGE_ORIGIN, TemuflowError,
@@ -20,7 +21,7 @@ from ..infra.temuflow_client import (
 from ..infra.temuflow_system_claim import SystemIntakeClaim, SystemIntakeLedger
 
 
-def _record_only_request(claim: SystemIntakeClaim) -> tuple[str, dict[str, str]]:
+def _record_only_request(claim: SystemIntakeClaim, *, contract_version: str = "1.4.0") -> tuple[str, dict[str, str]]:
     request_id = claim.record_only_request_id
     external_id = claim.external_product_id
     if (
@@ -36,16 +37,21 @@ def _record_only_request(claim: SystemIntakeClaim) -> tuple[str, dict[str, str]]
         if (
             body.get("operation") != "create" or type(body.get("revision")) is not int or body["revision"] != 1
             or body["product"]["product_id"] != external_id or len(body["product"]["variants"]) != 1
+            or claim.contract_version != contract_version
+            or record_only_delivery_contract(body) != contract_version
             or operation_request_fingerprint(external_product_id=external_id, if_match=0, body=body,
                                              record_only=True) != claim.request_fingerprint
         ):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         raise TemuflowError(409, "TEMUFLOW_RECORD_ONLY_CLAIM_INVALID") from None
-    return f"/products/{external_id}/operations/", {
+    headers = {
         "Content-Type": "application/json", "If-Match": '"0"', "X-WareHub-Record-Only": "true",
         "X-Request-Id": request_id, "Idempotency-Key": claim.idempotency_key,
     }
+    if contract_version == "1.5.0":
+        headers["X-WareHub-Contract-Version"] = contract_version
+    return f"/products/{external_id}/operations/", headers
 
 
 class RecordOnlyIntake:
@@ -55,6 +61,7 @@ class RecordOnlyIntake:
                  timeout_seconds: float, binding: RecordOnlyBinding):
         if (
             enabled is not True or app_env != "stage" or binding.enabled is not True
+            or binding.contract_version not in RECORD_ONLY_EVIDENCE_PATHS
             or not isinstance(api_key, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,512}={0,2}", api_key)
             or not 0 < timeout_seconds <= 30
         ):
@@ -62,15 +69,19 @@ class RecordOnlyIntake:
         self._key = api_key
         self._timeout = timeout_seconds
         self._binding = binding
+        self._evidence_path = RECORD_ONLY_EVIDENCE_PATHS[binding.contract_version]
 
     def _exchange(self, method: str, path: str, headers: dict[str, str], body: bytes | None = None):
         if not (
             (method == "GET" and body is None and (
-                path in (EVIDENCE_PATH, _COMMAND_KEY_LOOKUP)
+                path in (self._evidence_path, _COMMAND_KEY_LOOKUP)
                 or re.fullmatch(r"/products/[A-Za-z0-9._-]{1,64}:kid:[1-9][0-9]{0,18}/", path)
             ))
             or (method == "POST" and isinstance(body, bytes)
                 and headers.get("X-WareHub-Record-Only") == "true"
+                and headers.get("X-WareHub-Contract-Version") == (
+                    "1.5.0" if self._binding.contract_version == "1.5.0" else None
+                )
                 and re.fullmatch(r"/products/[A-Za-z0-9._-]{1,64}:kid:[1-9][0-9]{0,18}/operations/", path))
         ):
             raise TemuflowError(405, "TEMUFLOW_RECORD_ONLY_ROUTE_REFUSED")
@@ -91,7 +102,7 @@ class RecordOnlyIntake:
                         raise TemuflowError(response.status_code, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED")
                     if response.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
                         raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED")
-                    if path in (EVIDENCE_PATH, _COMMAND_KEY_LOOKUP):
+                    if path in (self._evidence_path, _COMMAND_KEY_LOOKUP):
                         directives = {part.strip().lower() for part in response.headers.get("cache-control", "").split(",")}
                         if "no-store" not in directives:
                             raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED")
@@ -109,7 +120,7 @@ class RecordOnlyIntake:
 
     def evidence(self, *, readback_only: bool = False) -> AutomaticIntakeEvidence:
         try:
-            _, payload = self._exchange("GET", EVIDENCE_PATH, {"X-Request-Id": str(uuid4())})
+            _, payload = self._exchange("GET", self._evidence_path, {"X-Request-Id": str(uuid4())})
             # Activation may install/rotate the provider policy after accepting intake.
             # Only readback may observe that evolved policy; every POST requires the pinned value.
             expected = (replace(self._binding, policy_version=payload.get("policy_version"))
@@ -133,7 +144,7 @@ class RecordOnlyIntake:
                                   verified_current_digest=verified_current_digest, require_record_only=True)
         ack = None
         try:
-            path, headers = _record_only_request(claim)
+            path, headers = _record_only_request(claim, contract_version=self._binding.contract_version)
             status, data = self._exchange("POST", path, headers, claim.request_body)
             ack = provisional_ack(claim, http_status=status, response=data)
         except TemuflowError:

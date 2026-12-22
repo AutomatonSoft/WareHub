@@ -3,13 +3,13 @@ import { authorizedFetch } from "./client-api-shared";
 const base = "/api/v1/orchestrator/temuflow";
 
 export type TemuflowOperation = "create" | "update" | "set_source_price" | "set_stock";
+type DayType = "business" | "calendar";
 export type TemuflowFulfillment = {
   market: "DE";
   handling_days: number;
   transit_min_days: number;
   transit_max_days: number;
-  day_type: "business" | "calendar";
-};
+} & ({ day_type: DayType } | { handling_day_type: DayType; transit_day_type: DayType });
 export type TemuflowSnapshot = {
   inventory: { kid_id: number; eans: string[]; recorded_quantity: number | null; available_quantity: number | null };
   publication: { state: string; fulfillment?: TemuflowFulfillment | null; version?: number; revision?: number; blockers?: string[]; error?: string };
@@ -24,8 +24,8 @@ type TemuflowJob = {
   }> };
 };
 
-async function request<Result>(path: string, init?: RequestInit): Promise<Result> {
-  const response = await authorizedFetch(path, init);
+async function request<Result>(path: string, init?: RequestInit, retryOnUnauthorized = true): Promise<Result> {
+  const response = await authorizedFetch(path, init, { retryOnUnauthorized });
   const data = await response.json();
   if (!response.ok) {
     const errors = data.details?.errors ?? data.detail;
@@ -50,4 +50,16 @@ export function enqueueTemuflowProduct(kidId: number, submissionId: string, ean:
 
 export function loadTemuflowJob(jobId: string, signal: AbortSignal) {
   return request<TemuflowJob>(`/api/v1/orchestrator/jobs/${encodeURIComponent(jobId)}`, { signal });
+}
+
+export function submitTemuflowPendingIntake(kidId: number, ean: string, draft: object) {
+  return request<{ local_source_revision: number }>(`${base}/${kidId}/pending-intake`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ean, draft }),
+  }, false);
+}
+
+
+export function loadTemuflowPendingMode(signal: AbortSignal) {
+  return request<{ enabled: boolean }>(`${base}/pending-ui-mode`, { signal });
 }

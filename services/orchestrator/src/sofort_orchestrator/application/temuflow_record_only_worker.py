@@ -15,10 +15,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID
 
-from ..domain.temuflow import product_identity, valid_available_quantity, valid_gtin
+from ..domain.temuflow import record_only_delivery_contract, product_identity, valid_available_quantity, valid_gtin
 from ..infra.http_client import HttpClient
 from ..infra.settings import settings
-from ..infra.temuflow_capability import RecordOnlyBinding
+from ..infra.temuflow_capability import RECORD_ONLY_EVIDENCE_PATHS, RecordOnlyBinding
 from ..infra.temuflow_client import operation_request_fingerprint
 from ..infra.temuflow_frozen_submission import _freeze
 from ..infra.temuflow_journal_provision import JOURNAL, LOCK_NAME
@@ -43,6 +43,7 @@ class PilotPin:
     source_id: int
     seller_id: int
     policy_version: int | None
+    contract_version: str = "1.4.0"
 
     def __post_init__(self):
         for value in (self.kid, self.local_source_revision, self.client_id, self.source_id, self.seller_id):
@@ -50,6 +51,8 @@ class PilotPin:
                 raise ValueError("Record-only pilot identity unavailable")
         if self.policy_version is not None and (type(self.policy_version) is not int or not 0 < self.policy_version < 2**63):
             raise ValueError("Record-only pilot identity unavailable")
+        if self.contract_version not in RECORD_ONLY_EVIDENCE_PATHS:
+            raise ValueError("Record-only contract version unavailable")
         if (
             not isinstance(self.ean, str) or not re.fullmatch(r"[0-9]{13}", self.ean)
             or not valid_gtin(self.ean) or not isinstance(self.category_id, str)
@@ -93,6 +96,8 @@ def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, i
         or body.get("operation") != "create" or type(body.get("revision")) is not int or body["revision"] != 1
         or product.get("product_id") != product_identity(policy.namespace, pin.kid)
         or body != frozen.get("request") or _freeze(body) != body_bytes
+        or record_only_delivery_contract(body) != pin.contract_version
+        or frozen.get("contract_version", "1.4.0") != pin.contract_version
     ):
         raise ValueError("The pinned WareHub source or submitter changed")
     refreshed = {
@@ -101,6 +106,7 @@ def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, i
             "kid_id": pin.kid, "account": "JV", "eans": sorted(set(eans)), "available_quantity": available,
         },
         "request": body,
+        **({"contract_version": pin.contract_version} if pin.contract_version == "1.5.0" else {}),
     }
     encoded = _freeze(refreshed)
     recomputed = hashlib.sha256(encoded).hexdigest()
@@ -142,7 +148,8 @@ def _owned_tick(*, read_policy, open_store, read_inventory):
     send = settings.temuflow_record_only_send_enabled and policy.enabled is True
     with closing(open_store(Path(settings.temuflow_pending_store_path))) as db:
         # Explicitly provision the persistent journal; never run DDL on service start.
-        ledger = SystemIntakeLedger(db, policy=policy, claim_enabled=send, record_only_enabled=True)
+        ledger = SystemIntakeLedger(db, policy=policy, claim_enabled=send, record_only_enabled=True,
+                                    record_only_contract=pin.contract_version)
         existing = db.execute(
             """SELECT state, source_revision, source_digest, request_fingerprint, record_only_request_id, record_only_status
                FROM temuflow_system_intake WHERE seller=? AND namespace=? AND kid=? AND policy_id=? AND policy_source=?""",
@@ -152,6 +159,7 @@ def _owned_tick(*, read_policy, open_store, read_inventory):
             enabled=True, app_env=settings.app_env, api_key=settings.temuflow_record_only_api_key,
             timeout_seconds=8, binding=RecordOnlyBinding(
                 pin.client_id, pin.source_id, pin.seller_id, pin.policy_version, enabled=True,
+                contract_version=pin.contract_version,
             ),
         )
         if existing is not None:

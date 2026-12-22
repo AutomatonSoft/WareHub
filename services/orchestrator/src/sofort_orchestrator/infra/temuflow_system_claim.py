@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from ..application.temuflow_pending_admission import PendingIntakePolicy
-from ..domain.temuflow import product_identity, valid_gtin
+from ..domain.temuflow import record_only_delivery_contract, product_identity, valid_gtin
 from .temuflow_client import CommandKeyReadback, operation_request_fingerprint
 
 
@@ -49,16 +49,18 @@ class SystemIntakeClaim:
     request_fingerprint: str
     if_match: int = 0
     record_only_request_id: str | None = field(default=None, repr=False)
+    contract_version: str = "1.4.0"
 
 
 class SystemIntakeLedger:
     """Uses the exact same pre-provisioned private store as the frozen snapshot."""
     def __init__(self, connection: sqlite3.Connection, *, policy: PendingIntakePolicy, claim_enabled: bool = False,
-                 record_only_enabled: bool = False):
+                 record_only_enabled: bool = False, record_only_contract: str = "1.4.0"):
         self._db = connection
         self._policy = policy
         self._claim_enabled = claim_enabled
         self._record_only_enabled = record_only_enabled is True
+        self._record_only_contract = record_only_contract
 
     def _begin(self, *, claim: bool = True) -> None:
         if (self._policy.app_env != "stage" or self._policy.account != "JV"
@@ -95,6 +97,10 @@ class SystemIntakeLedger:
                 frozen["inventory"]["account"] != p.account or frozen["inventory"]["kid_id"] != kid
                 or frozen["seller"] != p.seller or frozen["source"] != p.source or frozen["namespace"] != p.namespace
                 or frozen["request"] != request or request["operation"] != "create" or request["revision"] != 1
+                or (self._record_only_enabled and (
+                    record_only_delivery_contract(request) != self._record_only_contract
+                    or frozen.get("contract_version", "1.4.0") != self._record_only_contract
+                ))
                 or request["product"]["product_id"] != external_id or len(request["product"]["variants"]) != 1
                 or not isinstance(ean, str) or not valid_gtin(ean)
                 or operation_request_fingerprint(external_product_id=external_id, if_match=0, body=request) != fingerprint
@@ -157,7 +163,7 @@ class SystemIntakeLedger:
             if changed.rowcount != 1:
                 raise SystemIntakeLocked("Pending intake is already claimed")
             attempt = SystemIntakeClaim(row[0], body, external_id, source_revision, fingerprint,
-                                        record_only_request_id=row[1])
+                                        record_only_request_id=row[1], contract_version=self._record_only_contract)
         return attempt
 
     def reconcile(self, *, kid: int, lookup_key: str, readback: CommandKeyReadback | None) -> None:

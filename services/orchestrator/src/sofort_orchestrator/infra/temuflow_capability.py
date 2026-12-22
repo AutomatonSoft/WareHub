@@ -82,6 +82,8 @@ def decode_automatic_intake_capability(
 
 
 EVIDENCE_PATH = "/capabilities/automatic-intake/evidence/"
+EVIDENCE_V15_PATH = "/capabilities/automatic-intake/evidence-v1-5/"
+RECORD_ONLY_EVIDENCE_PATHS = {"1.4.0": EVIDENCE_PATH, "1.5.0": EVIDENCE_V15_PATH}
 _EVIDENCE_FIELDS = _FIELDS | {"intake_ready", "target", "evidence_id"}
 _TARGET_FIELDS = {"external_product_id", "work_item_id", "source_revision", "ean", "category_id"}
 
@@ -93,6 +95,7 @@ class RecordOnlyBinding:
     seller_id: int
     policy_version: int | None
     enabled: bool = False
+    contract_version: str = "1.4.0"
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,8 @@ def decode_record_only_evidence(payload: object, *, expected: RecordOnlyBinding)
             expected.client_id, expected.source_id, expected.seller_id,
         )) or (expected.policy_version is not None and not _positive_id(expected.policy_version))
         or not isinstance(payload, dict) or set(payload) != _EVIDENCE_FIELDS
-        or payload["contract_version"] != "1.4.0" or payload["operation"] != "create"
+        or expected.contract_version not in RECORD_ONLY_EVIDENCE_PATHS
+        or payload["contract_version"] != expected.contract_version or payload["operation"] != "create"
         or type(payload["intake_ready"]) is not bool or type(payload["ready"]) is not bool
     ):
         raise invalid()

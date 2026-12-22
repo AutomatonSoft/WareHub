@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from ..domain.temuflow import TemuflowDraft, operation_payload, product_identity, valid_available_quantity, valid_gtin
+from ..domain.temuflow import SplitFulfillment, TemuflowDraft, operation_payload, product_identity, valid_available_quantity, valid_gtin
 from .temuflow_client import operation_request_fingerprint
 
 
@@ -83,6 +83,7 @@ def freeze_submission(
         "schema": "warehub-create-intent-v1", "seller": seller, "namespace": namespace, "source": policy_source,
         "inventory": {"kid_id": kid, "account": trusted_inventory["account"], "eans": eans, "available_quantity": trusted_inventory["available_quantity"]},
         "request": body,
+        **({"contract_version": "1.5.0"} if isinstance(draft.fulfillment, SplitFulfillment) else {}),
     })
     request_body = _freeze(body)
     if len(request_body) > 256 * 1024:

@@ -4,7 +4,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
 
 
 TemuflowOperation = Literal["create", "update", "set_source_price", "set_stock"]
@@ -18,18 +18,38 @@ class ContractModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Fulfillment(ContractModel):
+DayType = Literal["business", "calendar"]
+
+
+class _FulfillmentDays(ContractModel):
     market: Literal["DE"] = "DE"
     handling_days: Days
     transit_min_days: Days
     transit_max_days: Days
-    day_type: Literal["business", "calendar"]
 
     @model_validator(mode="after")
     def validate_transit(self):
         if self.transit_min_days > self.transit_max_days:
             raise ValueError("Minimum transit days must not exceed maximum")
         return self
+
+
+class Fulfillment(_FulfillmentDays):
+    day_type: DayType
+
+
+class SplitFulfillment(_FulfillmentDays):
+    handling_day_type: DayType
+    transit_day_type: DayType
+
+
+_FULFILLMENT = TypeAdapter(Fulfillment | SplitFulfillment)
+
+
+def record_only_delivery_contract(body: dict) -> str:
+    terms = _FULFILLMENT.validate_python(body["product"]["fulfillment"])
+    return "1.5.0" if isinstance(terms, SplitFulfillment) else "1.4.0"
+
 
 
 class SourcePrice(ContractModel):
@@ -69,7 +89,7 @@ class TemuflowDraft(ContractModel):
     attributes: list[Attribute] | None = Field(default=None, max_length=200)
     images: list[Annotated[str, StringConstraints(max_length=2000)]] | None = Field(default=None, max_length=50)
     source_price: SourcePrice | None = None
-    fulfillment: Fulfillment | None = None
+    fulfillment: Fulfillment | SplitFulfillment | None = None
     country_of_origin: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
     dimensions_mm: Dimensions | None = None
     weight_g: PositiveInt | None = None
@@ -163,7 +183,7 @@ def publication_status(product: dict) -> dict:
     publication = product.get("publication") or {}
     payload = product.get("payload")
     try:
-        fulfillment = Fulfillment.model_validate(payload.get("fulfillment")).model_dump() if isinstance(payload, dict) else None
+        fulfillment = _FULFILLMENT.validate_python(payload.get("fulfillment")).model_dump() if isinstance(payload, dict) else None
     except ValidationError:
         fulfillment = None
     preparation = publication.get("preparation") or {}
