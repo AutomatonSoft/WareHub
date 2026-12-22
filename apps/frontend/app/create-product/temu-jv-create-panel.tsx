@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
 import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
 import { useLanguage } from "../use-labels";
@@ -114,23 +114,30 @@ function TemuVisualDescription({ value, label, onChange }: {
     onModeChange={() => {}} onChange={html => onChange(normalizeHtmlToText(html.replace(/&nbsp;/gi, " ")))} />;
 }
 
-type Snapshot = { account: string | null; quantity: number | null; sourceEan: string | null; linkedTemuEan: string | null; photos: string[] };
+type Snapshot = { account: string | null; quantity: number | null; sourceEan: string | null; linkedTemuEan: string | null };
 type WireInventory = { main_ean_jv?: unknown; temu_ean?: unknown };
 const ean = (value: unknown) => typeof value === "string" && /^\d{13}$/.test(value) ? value : null;
 
 export type TemuV16Candidate = { kidId: number; sourceEan: string; categorySchemaVersion: string; draft: TemuV16CreateDraft };
 export type TemuV16DraftHandle = { capture: () => TemuV16Candidate | null };
 
-export function TemuJvCreatePanel({ kidId, active, draftHandle }: {
-  kidId: number | null; active: boolean; draftHandle?: Ref<TemuV16DraftHandle>;
+export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifiedChooser, draftHandle }: {
+  kidId: number | null; active: boolean; chooserOpen?: boolean; onVerifiedChooser?: () => void;
+  draftHandle?: Ref<TemuV16DraftHandle>;
 }) {
   const lang = useLanguage();
   const t = labels[lang];
   const gallery = galleryLabels[lang];
   const [vat, country, length, width, height, weight, variantName, variantValue] = packagingLabels[lang];
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [mode, setMode] = useState<boolean>();
-  const [failed, setFailed] = useState(false);
+  // A new identity is computed during render, so old account/mode evidence
+  // cannot authorize file selection or submission before the effect rechecks.
+  const observationEpoch = useMemo(() => ({ kidId, active, chooserOpen }), [kidId, active, chooserOpen]);
+  const [observation, setObservation] = useState<{
+    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; failed?: boolean;
+  }>();
+  const currentObservation = observation?.epoch === observationEpoch ? observation : undefined;
+  const { snapshot, mode, failed = false } = currentObservation ?? {};
+  const [stockGallery, setStockGallery] = useState<{ kidId: number; photos: string[] }>();
   const [name, setName] = useState("");
   const [descriptionText, setDescription] = useState("");
   const [items, setItems] = useState<CreateProductGalleryItem[]>();
@@ -150,7 +157,7 @@ export function TemuJvCreatePanel({ kidId, active, draftHandle }: {
       urls.clear();
     };
   }, []);
-  const warehousePhotos = snapshot?.photos ?? [];
+  const warehousePhotos = stockGallery?.kidId === kidId ? stockGallery?.photos ?? [] : [];
   const list = items ?? warehousePhotos.map(src => ({ id: src, src, isLocal: false }));
   const photoBlocked = list.some(photo => photo.isLocal || broken.has(photo.id));
   const [catalog, setCatalog] = useState<{ rows: TemuCategory[]; observedAt: string } | null>(null);
@@ -237,29 +244,41 @@ export function TemuJvCreatePanel({ kidId, active, draftHandle }: {
   const [allocatedEan, setAllocatedEan] = useState<string>();
 
   useEffect(() => {
-    if (!active || kidId === null) return;
+    const epoch = observationEpoch;
+    if ((!epoch.active && !epoch.chooserOpen) || epoch.kidId === null) return;
+    const exactKid = epoch.kidId;
     const stop = new AbortController();
-    // A disabled or unavailable sender does not prevent editing an authorized local draft.
-    void loadTemuflowPendingMode(stop.signal).then(result => {
-      if (!stop.signal.aborted) setMode(result.enabled === true);
-    }).catch(() => { if (!stop.signal.aborted) setMode(false); });
-    void fetchInventoryRowsByKid(kidId, 1).then(response => {
+    function observe(next: { snapshot?: Snapshot; mode?: boolean; failed?: boolean }) {
+      if (!stop.signal.aborted) {
+        setObservation(previous => ({
+          ...(previous?.epoch === epoch ? previous : { epoch }), ...next,
+        }));
+      }
+    }
+    void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true }))
+      .catch(() => observe({ mode: false }));
+    void fetchInventoryRowsByKid(exactKid, 1).then(response => {
       if (stop.signal.aborted) return;
       const rows = Array.isArray(response) ? response : response.results ?? [];
-      const row = rows.length === 1 && rows[0].entity === "kid" && rows[0].kid_id === kidId
+      const row = rows.length === 1 && rows[0].entity === "kid" && rows[0].kid_id === exactKid
         ? rows[0] as typeof rows[number] & WireInventory : null;
-      if (!row) { setFailed(true); return; }
-      setSnapshot({
+      if (!row) { observe({ failed: true }); return; }
+      const photos = [...new Set(normalizePhotoList(row.photo).filter(photoUrl))].slice(0, 50);
+      setStockGallery({ kidId: exactKid, photos });
+      observe({ failed: false, snapshot: {
         account: row.kid_account ?? null,
         quantity: typeof row.quantity === "number" && Number.isSafeInteger(row.quantity) && row.quantity >= 0 ? row.quantity : null,
         sourceEan: ean(row.main_ean_jv),
         linkedTemuEan: ean(row.temu_ean),
-        photos: [...new Set(normalizePhotoList(row.photo).filter(photoUrl))].slice(0, 50),
-      });
-      setFailed(false);
-    }).catch(() => { if (!stop.signal.aborted) setFailed(true); });
+      } });
+    }).catch(() => observe({ failed: true }));
     return () => stop.abort();
-  }, [active, kidId]);
+  }, [observationEpoch]);
+
+  const chooserVerified = chooserOpen && !failed && mode === true && snapshot?.account === "JV";
+  useEffect(() => {
+    if (chooserVerified) onVerifiedChooser?.();
+  }, [chooserVerified, observationEpoch, onVerifiedChooser]);
 
   useEffect(() => {
     if (!active || snapshot?.account !== "JV" || kidId === null) return;
@@ -283,8 +302,8 @@ export function TemuJvCreatePanel({ kidId, active, draftHandle }: {
     return () => stop.abort();
   }, [active, categoryId, selectedCategory?.schema_version]);
 
-  const remoteUploadAllowed = snapshot?.account === "JV" && !failed;
-  const ready = !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
+  const remoteUploadAllowed = active && snapshot?.account === "JV" && !failed;
+  const ready = (active || chooserOpen) && !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
   useImperativeHandle(draftHandle, () => ({
     capture: () => {
@@ -299,7 +318,7 @@ export function TemuJvCreatePanel({ kidId, active, draftHandle }: {
     : mode ? (ready ? t.inStock : t.pendingIdentity) : t.disabled;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
+    if (!active || !ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
     const capture = capturedDraft(event.currentTarget);
     if (capture === null) {
       setResult(t.failed);

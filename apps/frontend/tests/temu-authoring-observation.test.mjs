@@ -1,0 +1,48 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+const url = new URL("../app/create-product/temu-jv-create-panel.tsx", import.meta.url);
+const source = readFileSync(url, "utf8");
+const tree = ts.createSourceFile("temu-jv-create-panel.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+function expression(name) {
+  let found;
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === name) found = node.initializer.getText(tree);
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  assert.ok(found);
+  return found;
+}
+
+function evaluate(name, context) {
+  return runInNewContext(expression(name), context);
+}
+
+test("a same-KID reactivation or chooser transition cannot reuse prior JV or sender verification", () => {
+  const first = { kidId: 4510, active: true, chooserOpen: false };
+  const firstObservation = { epoch: first, snapshot: { account: "JV" }, mode: true };
+  assert.equal(evaluate("currentObservation", { observation: firstObservation, observationEpoch: first }), firstObservation);
+
+  for (const next of [
+    { ...first }, { ...first, active: false, chooserOpen: true }, { ...first, kidId: 4506 },
+  ]) {
+    const current = evaluate("currentObservation", { observation: firstObservation, observationEpoch: next });
+    assert.equal(current, undefined);
+    assert.equal(evaluate("remoteUploadAllowed", { active: next.active, snapshot: current?.snapshot, failed: false }), false);
+  }
+  assert.equal(evaluate("remoteUploadAllowed", { active: true, snapshot: { account: "JV" }, failed: false }), true);
+  assert.equal(evaluate("remoteUploadAllowed", { active: false, snapshot: { account: "JV" }, failed: false }), false);
+});
+
+test("editable gallery is kept across an exact stock refresh, never across KIDs", () => {
+  const prior = { kidId: 4510, photos: ["https://example.test/verified.jpg"] };
+  assert.deepEqual(evaluate("warehousePhotos", { stockGallery: prior, kidId: 4510 }), prior.photos);
+  assert.equal(evaluate("warehousePhotos", { stockGallery: prior, kidId: 4506 }).length, 0);
+  const edited = [{ id: "local", src: "blob:local", isLocal: true }];
+  assert.equal(evaluate("list", { items: edited, warehousePhotos: prior.photos }), edited);
+});
