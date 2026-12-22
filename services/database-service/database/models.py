@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from django.db.models import (
     Model,
     CASCADE,
@@ -15,6 +17,8 @@ from django.db.models import (
     BooleanField,
     TextChoices,
     SET_NULL,
+    PROTECT,
+    UUIDField,
 )
 from django.db.models import Q
 from django.db import router
@@ -338,6 +342,17 @@ class EANPool(Model):
     used_at = DateTimeField(null=True, blank=True)
     created_at = DateTimeField(auto_now_add=True)
     updated_at = DateTimeField(auto_now=True)
+
+
+class TemuEanAllocation(Model):
+    """Stable proof binding an official pool entry to one WareHub JV KID."""
+
+    id = UUIDField(primary_key=True, default=uuid4, editable=False)
+    kid = OneToOneField(Kid, on_delete=PROTECT)
+    pool = OneToOneField(EANPool, on_delete=PROTECT)
+    source_ean = CharField(max_length=13)
+    temu_ean = CharField(max_length=13, unique=True)
+    created_at = DateTimeField(auto_now_add=True)
 
 
 class EANUsage(Model):

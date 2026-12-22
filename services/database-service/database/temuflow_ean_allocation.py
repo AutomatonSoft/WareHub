@@ -1,0 +1,83 @@
+"""Source-only Stage allocation; trusted employee admission must run before calling."""
+import os
+import re
+
+from django.db import transaction
+from django.utils import timezone
+
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, ean_fields, normalized_ean, unassigned_pool_items
+from .models import EANPool, Ean, EanStatus, Kid, ProductAttributes, TemuEanAllocation
+
+
+def canonical_gtin(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", value) or not int(value):
+        return None
+    check = sum(int(n) * (3 if i % 2 else 1) for i, n in enumerate(reversed(value)))
+    return value.zfill(14) if check % 10 == 0 else None
+
+
+def _target_is_distinct(row, target):
+    return all(canonical_gtin(normalized_ean(getattr(row, field))) != target
+               for field in ean_fields(Ean) if field != "temu")
+
+
+def _assert_pool_ownership(value, *, kid_id=None):
+    # WareHub already serializes EAN ownership by exact stored string; check
+    # every valid GTIN-length representation of the same numeric identity.
+    gtin = canonical_gtin(value)
+    for length in (8, 12, 13, 14):
+        compact = gtin[-length:]
+        if compact.zfill(14) == gtin:
+            assert_ean_available(compact, kid_id=kid_id)
+
+
+@transaction.atomic
+def allocate_warehub_temu_gtin(*, kid_id, source_ean):
+    """One atomic reservation and stable replay; no publish status mutation."""
+    if os.getenv("APP_ENV") != "stage" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1":
+        raise ValueError("TEMU EAN allocation is disabled")
+    if type(kid_id) is not int or not 0 < kid_id < 2**63:
+        raise ValueError("Invalid KID")
+    source = canonical_gtin(source_ean)
+    if source is None or len(source_ean) != 13:
+        raise ValueError("Exact source JV EAN-13 is required")
+    kid = Kid.objects.select_for_update().filter(pk=kid_id, account="JV", archived=False).first()
+    row = Ean.objects.select_for_update().filter(kid_id=kid_id).first() if kid else None
+    if row is None or canonical_gtin(normalized_ean(row.main_ean_jv)) != source:
+        raise ValueError("Exact owned JV source EAN not found")
+    attrs = ProductAttributes.objects.select_for_update().filter(kid_id=kid_id).first()
+    if attrs is None or type(attrs.quantity) is not int or not 0 < attrs.quantity <= 10_000_000:
+        raise ValueError("Authoritative available stock is not confirmed")
+
+    reservation = f"warehub:temu_jv:kid:{kid_id}"
+    existing = TemuEanAllocation.objects.select_for_update().filter(kid_id=kid_id).first()
+    if existing is not None:
+        pool = EANPool.objects.select_for_update().get(pk=existing.pool_id)
+        if (existing.source_ean != source_ean or existing.temu_ean != pool.ean
+                or existing.temu_ean != normalized_ean(row.temu) or pool.reserved_by != reservation
+                or pool.status not in ("reserved", "used") or not _target_is_distinct(row, canonical_gtin(pool.ean))):
+            raise ValueError("Existing TEMU allocation no longer matches the exact source")
+        _assert_pool_ownership(existing.temu_ean, kid_id=kid_id)
+        return existing
+    if str(row.temu or "").strip() or EanStatus.objects.select_for_update().filter(ean_id=kid_id, temu=True).exists():
+        raise ValueError("Existing TEMU identity requires independent reconciliation")
+
+    # Only official imported WareHub pool rows. Invalid or already-owned
+    # aliases remain untouched; a bounded search can safely fail closed.
+    pool_rows = unassigned_pool_items(EANPool.objects.select_for_update(skip_locked=True)).filter(
+        status="free", ean__regex=r"^[0-9]{13}$"
+    ).order_by("ean", "id")[:32]
+    for item in pool_rows:
+        target = canonical_gtin(item.ean)
+        if target is None or target == source or not _target_is_distinct(row, target):
+            continue
+        try:
+            _assert_pool_ownership(item.ean)
+        except EanOwnershipConflict:
+            continue
+        item.status, item.reserved_by, item.reserved_at = "reserved", reservation, timezone.now()
+        item.save(update_fields=["status", "reserved_by", "reserved_at", "updated_at"])
+        row.temu = item.ean
+        row.save(update_fields=["temu"])
+        return TemuEanAllocation.objects.create(kid=kid, pool=item, source_ean=source_ean, temu_ean=item.ean)
+    raise ValueError("No distinct official TEMU EAN was found in the bounded pool selection")

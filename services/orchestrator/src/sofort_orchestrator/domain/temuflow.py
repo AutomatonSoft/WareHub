@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, field_validator, model_validator
 
@@ -176,7 +177,34 @@ def product_fields(draft: TemuflowDraft, *, explicit: bool) -> dict:
     return fields
 
 
-def operation_payload(draft: TemuflowDraft, *, product_id: str, revision: int, ean: str, availability: int | None) -> dict:
+class TemuAllocatedIdentity(ContractModel):
+    """Server-owned proof only; never a field on the employee draft."""
+    source_ean: str
+    temu_ean: str
+    temu_allocation_id: str
+
+    @model_validator(mode="after")
+    def exact_distinct_identity(self):
+        if (
+            not re.fullmatch(r"[0-9]{13}", self.source_ean)
+            or not re.fullmatch(r"[0-9]{13}", self.temu_ean)
+            or not valid_gtin(self.source_ean) or not valid_gtin(self.temu_ean)
+            or self.source_ean.zfill(14) == self.temu_ean.zfill(14)
+            or UUID(self.temu_allocation_id).int == 0
+            or str(UUID(self.temu_allocation_id)) != self.temu_allocation_id
+        ):
+            raise ValueError("Distinct verified source/target EAN and canonical allocation UUID are required")
+        return self
+
+
+def operation_payload(draft: TemuflowDraft, *, product_id: str, revision: int, ean: str, availability: int | None,
+                      allocation: TemuAllocatedIdentity | None = None) -> dict:
+    if allocation is not None and (
+        draft.operation != "create" or allocation.source_ean != ean
+        or not isinstance(draft.fulfillment, SplitFulfillment) or draft.fulfillment.availability_type != "in_stock"
+        or type(availability) is not int or availability <= 0
+    ):
+        raise ValueError("Contract 1.6 requires stock-only split terms and exact WareHub source allocation")
     if draft.operation in {"create", "set_stock"} and not valid_available_quantity(availability):
         raise ValueError("available_quantity must be an integer between 0 and 10000000")
     envelope = {"operation": draft.operation, "revision": revision}
@@ -191,7 +219,8 @@ def operation_payload(draft: TemuflowDraft, *, product_id: str, revision: int, e
             "product_id": product_id,
             "locale": "de-DE",
             "variants": [{
-                **variant, "variant_id": variant_id, "seller_sku": variant_id, "ean": ean,
+                **variant, "variant_id": variant_id, "seller_sku": variant_id,
+                **(allocation.model_dump() if allocation is not None else {"ean": ean}),
                 "available_quantity": availability,
             }],
         }}
