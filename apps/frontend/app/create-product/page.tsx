@@ -2971,8 +2971,6 @@ export default function CreateProductPage() {
 
   const requestedKidId = Number(searchParams.get("kid"));
   const temuflowKidId = controller.kidContext?.kidId === requestedKidId ? requestedKidId : null;
-  const temuSource = controller.sourceSnapshot?.ean === controller.kidContext?.mainEanJv
-    && controller.sourceSnapshot?.siteKey.startsWith("JV") ? controller.sourceSnapshot : null;
 
   return (
     <AppShell
@@ -3042,9 +3040,7 @@ export default function CreateProductPage() {
         </div>
 
         <div hidden={activeTab !== "temu_jv"}>
-          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"} draftHandle={temuDraftHandle}
-            source={{ title: temuSource?.productName ?? "", description: temuSource?.description ?? "",
-              images: temuSource?.imageUrls ?? [] }} />
+          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"} draftHandle={temuDraftHandle} />
         </div>
         <PublishSitesDialog
           open={isPublishSitesDialogOpen}
