@@ -1,3 +1,4 @@
+import type { TemuAttribute, TemuCategory, TemuCategorySchema } from "./create-product/temu-category-picker";
 import { authorizedFetch } from "./client-api-shared";
 
 const base = "/api/v1/orchestrator/temuflow";
@@ -79,4 +80,44 @@ export function submitTemuV16PendingIntake(kidId: number, sourceEan: string, dra
 export function loadTemuV16PendingEligibility(kidId: number, sourceEan: string, signal: AbortSignal) {
   const query = new URLSearchParams({ source_ean: sourceEan });
   return request<{ eligible: boolean }>(`${base}/${kidId}/pending-eligibility-v1-6?${query}`, { signal }, false);
+}
+
+const TEMU_ID = /^[0-9]{1,18}$/;
+const text = (value: unknown, limit = 500): value is string => typeof value === "string" && value.trim().length > 0 && value.length <= limit;
+const obj = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
+
+function categoryRow(value: unknown): value is TemuCategory {
+  return obj(value) && typeof value.category_id === "string" && TEMU_ID.test(value.category_id)
+    && text(value.name) && (value.parent_id === null || typeof value.parent_id === "string" && TEMU_ID.test(value.parent_id))
+    && typeof value.selectable === "boolean" && (value.schema_version === null || text(value.schema_version, 128));
+}
+
+export async function loadTemuCategories(signal: AbortSignal): Promise<TemuCategory[] | null> {
+  const value = await request<unknown>(`${base}/catalog/categories`, { signal });
+  if (!obj(value) || value.tree !== "AVAILABLE" || !Array.isArray(value.categories)
+      || value.categories.length > 5000 || !value.categories.every(categoryRow)) return null;
+  const rows = value.categories as TemuCategory[];
+  return new Set(rows.map(row => row.category_id)).size === rows.length ? rows : null;
+}
+
+function attributeRow(value: unknown): value is TemuAttribute {
+  if (!obj(value) || typeof value.key !== "string" || !TEMU_ID.test(value.key)
+      || !text(value.name) || typeof value.required !== "boolean"
+      || !(value.control_type === null || text(value.control_type, 64))
+      || !Array.isArray(value.allowed_values) || value.allowed_values.length > 500
+      || !value.allowed_values.every(entry => obj(entry) && text(entry.id,128) && text(entry.value))) return false;
+  return new Set(value.allowed_values.map(entry => entry.id)).size === value.allowed_values.length
+    && new Set(value.allowed_values.map(entry => entry.value)).size === value.allowed_values.length
+    && "units" in value && "depends_on" in value;
+}
+
+export async function loadTemuCategorySchema(id: string, signal: AbortSignal): Promise<TemuCategorySchema | null> {
+  if (!TEMU_ID.test(id)) return null;
+  const value = await request<unknown>(`${base}/catalog/categories/${id}/schema`, { signal });
+  if (!obj(value) || value.category_id !== id || !text(value.schema_version,128)
+      || !text(value.observed_at,128) || !Number.isFinite(Date.parse(value.observed_at))
+      || !obj(value.constraints) || !Array.isArray(value.attributes) || value.attributes.length > 200
+      || !value.attributes.every(attributeRow)
+      || new Set(value.attributes.map(attr => attr.key)).size !== value.attributes.length) return null;
+  return value as TemuCategorySchema;
 }

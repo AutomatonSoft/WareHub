@@ -6,6 +6,7 @@ export type TemuV16CreateDraft = {
   description: string;
   images: string[];
   category_id: string;
+  attributes?: Array<{ key: string; values: string[] }>;
   country_of_origin: string;
   source_price: { amount_minor: number; currency: "EUR"; tax_basis: "gross"; type: "retail"; vat_rate_bps: number };
   packages: [{ dimensions_mm: { length: number; width: number; height: number }; weight_g: number }];
