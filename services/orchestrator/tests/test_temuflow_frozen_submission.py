@@ -28,7 +28,8 @@ def conn():
 
 def freeze(conn, **overrides):
     inputs = dict(enabled=True, app_env="stage", seller="JV", namespace="wh-stage", kid=123,
-                  selected_ean=EAN, draft_input=DRAFT, trusted_inventory=SNAPSHOT)
+                  selected_ean=EAN, draft_input=DRAFT, trusted_inventory=SNAPSHOT,
+                  submitted_by="employee-1", owner_policy_id="owner-policy")
     return freeze_submission(conn, **(inputs | overrides))
 
 
@@ -65,3 +66,41 @@ def test_missing_explicit_publish_input_is_rejected(conn, field):
 def test_source_mismatch_and_unsafe_mode_fail_closed(conn, overrides):
     with pytest.raises(ValueError):
         freeze(conn, **overrides)
+
+
+def test_internal_admission_partitions_authority_and_persists_first_audit(conn):
+    from src.sofort_orchestrator.application.temuflow_pending_admission import PendingIntakePolicy, PendingIntakeAdmission
+
+    audit = []
+    admission = PendingIntakeAdmission(
+        policy=PendingIntakePolicy("owner-policy", "JV", "wh-stage", app_env="stage", enabled=True),
+        has_marketplace_permission=lambda subject, seller, kid: (subject, seller, kid) in {
+            ("employee-1", "JV", 123), ("employee-2", "JV", 123),
+        },
+        read_authoritative_inventory=lambda kid: audit.append(kid) or SNAPSHOT,
+    )
+    args = dict(kid=123, selected_ean=EAN, draft_input=DRAFT)
+    with pytest.raises(PermissionError):
+        admission.admit(conn, verified_subject_id="denied", **args)
+    assert audit == []
+    first = admission.admit(conn, verified_subject_id="employee-1", **args)
+    assert admission.admit(conn, verified_subject_id="employee-2", **args) == first
+    assert conn.execute(
+        "SELECT seller, namespace, submitted_by, owner_policy_id FROM temuflow_frozen_submission",
+    ).fetchall() == [("JV", "wh-stage", "employee-1", "owner-policy")]
+
+
+@pytest.mark.parametrize("env, enabled", [("stage", False), ("prod", True), ("", True)])
+def test_internal_admission_disabled_before_entitlement_or_inventory(conn, env, enabled):
+    from src.sofort_orchestrator.application.temuflow_pending_admission import PendingIntakePolicy, PendingIntakeAdmission
+
+    def forbidden(*args):
+        pytest.fail("No authority or inventory read while disabled")
+
+    admission = PendingIntakeAdmission(
+        policy=PendingIntakePolicy("owner-policy", "JV", "wh-stage", app_env=env, enabled=enabled),
+        has_marketplace_permission=forbidden,
+        read_authoritative_inventory=forbidden,
+    )
+    with pytest.raises(PermissionError):
+        admission.admit(conn, verified_subject_id="employee-1", kid=123, selected_ean=EAN, draft_input=DRAFT)
