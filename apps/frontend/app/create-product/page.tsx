@@ -3014,6 +3014,10 @@ export default function CreateProductPage() {
           onOpenChange={setIsPublishSitesDialogOpen}
           onSelectedSiteIdsChange={setSelectedPublishSiteIds}
           onConfirm={confirmPublishSites}
+          onOpenTemu={activeTab === "jv" ? () => {
+            setIsPublishSitesDialogOpen(false);
+            setActiveTab("temu_jv");
+          } : undefined}
         />
 
         {activeTab === "jv" ? (
