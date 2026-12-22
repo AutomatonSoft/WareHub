@@ -64,3 +64,44 @@ business fields require preservation and no reviewed exact mapping exists,
 the real CREATE route rejects them. Need separately approved role, exact
 canonical request and readback, with neither automatic retry nor live
 activation. No current stage config or write was performed in this audit.
+## Release gate: Stage metadata and one controlled article
+
+The last independently verified deployed WareHub stage base was
+`ae026288f7e0904997d3c23f67482cf29afe20f6`; this local candidate does not
+establish that the remote has not moved. A bounded Stage OAuth/catalog
+metadata check stopped on HTTP 401; the failing subrequest was not recorded.
+No product custom-field inventory was verified. Use the prior authenticated
+Stage entity/schema capture as schema evidence only, not proof of mappings
+or of field population on any article.
+
+| Unresolved concept | Exact evidence/decision still needed |
+| --- | --- |
+| JVM supplier reference vs JF SKU | Preserve forced `JVM<EAN>` as manufacturer number; it does not cover the distinct populated JF SKU. Confirm the product custom-field API name/type and downstream reader or consciously decline migration of that field. Never substitute product number or manufacturer number. |
+| Unit IDs, package and reference quantities | Provide authoritative old unit and reference ID meaning and quantity ratio, plus the matching Stage Unit UUID/code and exact purchase/reference amounts. The ten available Unit rows do not provide the crosswalk. |
+| Old URL and original SEO | Native meta fields already mapped. `seo_url` route, path, language and modification fields exist, but schema does not prove the former URL resolves identically or that a redirect exists. Confirm old path and intended target/redirect strategy for published articles; no arbitrary SEO URL writes. |
+| Original brief/plain copy, denormalized search | Native description/teaser/search capabilities are not evidence that old independent copy and search text are editable, indexed or rendered the same. Confirm exact custom-field/storefront consumer or explicitly retire the old field; preserve original rich body. |
+| Sofort marker | Approve exact product-level indicator and its storefront or automation behavior, if required; stock, delivery or visibility are not substitutes. |
+| Alternate source EAN | Stage product exposes one `ean`. Resolve the authoritative identity from the source article and downstream scanning rules; nonmatching old EAN blocks. |
+| Non-default price filter and UVP | No exact equivalent proven for old filter behavior. Confirm business rule or keep blocked. Use nested same-currency `listPrice` only for a verified higher reference UVP with approved gross/net and link meaning; no currency conversion here. |
+
+**Controlled Stage article checklist, before any write:** refresh actual
+WareHub Stage commit in CI; review/retest the diff on that base. Select one JV
+article and its authoritative outgoing source values; verify ownership,
+article/EAN and proposed Shopware UUID using exact no-duplicate reads.
+Resolve every populated blocker above for that article and verify original
+currency/tax, delivery, category, existing ordered media/cover and selected
+channel UUID/alias set. Provision a separate Stage-only write credential and
+approve the exact canonical request hash, operator session and origin/CSRF.
+Then separately authorize one inactive CREATE only, read back original
+values and zero visibilities, and proceed to mapped relations only after
+positive evidence; verify associations and unchanged other channels before
+any separate activation decision. Ambiguous send holds the existing claim,
+never retries based on absence. Staging was not modified.
+
+Existing routes are opt-in: `create-and-push` hosts native preview and
+pinned create/reconciliation/completion; the editor PATCH and site/Sofort
+toggles have explicit guarded pilots; opted-in lookups/rubrics/delivery are
+native while normal disabled legacy and generic Cosmoshop flows remain.
+This is not evidence of a full production switch or automated asset
+migration. Prior pure/TypeScript checks are source checks, not staging
+runtime acceptance.
