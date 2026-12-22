@@ -1,0 +1,170 @@
+name: Read Stage canonical EAN aliases for KID 4510
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_stage_commit:
+        description: Exact owner-approved, already deployed WareHub Stage commit (40 lowercase hex)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage-deploy
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    if: github.repository == 'AutomatonSoft/WareHub' && github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.WAREHUB_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 2
+    environment: stage
+    steps:
+      - name: Read bounded exact-match ownership metadata only
+        shell: bash
+        env:
+          STAGE_SSH_HOST: ${{ vars.STAGE_SSH_HOST }}
+          STAGE_SSH_USER: ${{ vars.STAGE_SSH_USER }}
+          STAGE_SSH_PORT: ${{ vars.STAGE_SSH_PORT }}
+          EXPECTED_STAGE_COMMIT: ${{ inputs.expected_stage_commit }}
+          STAGE_DEPLOY_PATH: ${{ vars.STAGE_DEPLOY_PATH }}
+          STAGE_SSH_KNOWN_HOSTS: ${{ secrets.STAGE_SSH_KNOWN_HOSTS }}
+          STAGE_SSH_KEY_SECRET: ${{ secrets.STAGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$EXPECTED_STAGE_COMMIT" =~ ^[0-9a-f]{40}$ &&
+             "$STAGE_DEPLOY_PATH" == /opt/warehub/stage &&
+             "$STAGE_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ &&
+             "$STAGE_SSH_USER" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ &&
+             "$STAGE_SSH_PORT" =~ ^[0-9]{1,5}$ &&
+             -n "$STAGE_SSH_KNOWN_HOSTS" && -n "$STAGE_SSH_KEY_SECRET" ]] ||
+            fail configuration_unavailable
+          (( 10#$STAGE_SSH_PORT >= 1 && 10#$STAGE_SSH_PORT <= 65535 )) ||
+            fail configuration_unavailable
+          umask 077
+          key_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$key_dir"' EXIT
+          printf '%s\n' "$STAGE_SSH_KNOWN_HOSTS" > "$key_dir/known_hosts"
+          printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$key_dir/key"
+          unset STAGE_SSH_KEY_SECRET STAGE_SSH_KNOWN_HOSTS
+
+          # Input is data, already exact ASCII hex; quote again for transport.
+          printf -v remote_command 'bash --noprofile --norc -s -- %q' "$EXPECTED_STAGE_COMMIT"
+          result="" rc=0
+          result="$(timeout 35s ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=8 \
+            -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$key_dir/known_hosts" \
+            -i "$key_dir/key" -p "$STAGE_SSH_PORT" -- "$STAGE_SSH_USER@$STAGE_SSH_HOST" \
+            "$remote_command" 2>/dev/null <<'REMOTE'
+          set -euo pipefail
+          fail() { printf 'status=%s\n' "$1"; exit 1; }
+          [[ "$#" == 1 && "$1" =~ ^[0-9a-f]{40}$ ]] || fail stage_mismatch
+          expected_stage_commit="$1"
+          cd /opt/warehub/stage || fail stage_mismatch
+          exec 9</opt/warehub/.stage-deploy.lock
+          flock -sn 9 || fail stage_busy
+          state=.deploy-state.env
+          read_state() {
+            awk -F= -v key="$1" '$1 == key {n++; value=substr($0, index($0, "=")+1)}
+                END {if (n == 1 && value != "") print value; else exit 1}' "$state"
+          }
+          [[ "$(read_state SOURCE_COMMIT_SHA)" == "$expected_stage_commit" ]] || fail stage_mismatch
+          runtime() {
+            local role="$1" expected="$2" id image
+            id="$(docker ps --filter label=com.docker.compose.project=warehub-stage \
+              --filter "label=com.docker.compose.service=$role" --format '{{.ID}}')"
+            [[ "$id" =~ ^[a-f0-9]{12}$ && -n "$expected" ]] || return 1
+            image="$(docker inspect --format '{{.Config.Image}}' "$id")"
+            [[ "$image" == "$expected" ]] || return 1
+            printf '%s' "$id"
+          }
+          services="$(runtime services "$(read_state SERVICES_REF)")" || fail stage_mismatch
+          postgres="$(runtime postgres postgres:16-alpine)" || fail stage_mismatch
+          [[ "$services" != "$postgres" ]] || fail stage_mismatch
+          docker exec -i "$services" python -B - <<'PY'
+          import json
+          import os
+          import re
+
+          def fail(code):
+              print(f"status={code}")
+              raise SystemExit(1)
+
+          if os.environ.get("APP_ENV") != "stage" or os.environ.get("POSTGRES_HOST") != "postgres":
+              fail("configuration_unavailable")
+          os.environ.setdefault("DJANGO_SETTINGS_MODULE", "database_service.settings")
+          import django
+          django.setup()
+          from django.db import DatabaseError, connection, transaction
+          from django.db.models import BooleanField, Case, Q, Value, When
+          from django.db.models.functions import Trim
+          from database.ean_ownership import ean_fields, gtin_aliases
+          from database.models import Ean, Kid
+
+          KID = 4510
+          SOURCE = "4062292005305"
+          if (connection.vendor != "postgresql" or connection.settings_dict.get("HOST") != "postgres"
+                  or str(connection.settings_dict.get("PORT") or "5432") != "5432"
+                  or not os.environ.get("POSTGRES_DB")
+                  or connection.settings_dict.get("NAME") != os.environ["POSTGRES_DB"]):
+              fail("configuration_unavailable")
+
+          try:
+              with transaction.atomic():
+                  with connection.cursor() as cursor:
+                      cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                      cursor.execute("SET LOCAL statement_timeout = '1500ms'")
+                      cursor.execute("SET LOCAL lock_timeout = '200ms'")
+                      cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '5000ms'")
+                  if not Kid.objects.filter(pk=KID, account="JV", archived=False).exists():
+                      fail("kid_not_eligible")
+
+                  fields = sorted(ean_fields(Ean))
+                  aliases = gtin_aliases(SOURCE)
+                  if (not fields or len(fields) > 32 or not all(
+                          re.fullmatch(r"[a-z][a-z0-9_]{0,39}", field) for field in fields)):
+                      fail("configuration_unavailable")
+                  match, trims, flags = Q(), {}, {}
+                  for field in fields:
+                      owned = f"owned_{field}"
+                      trims[owned] = Trim(field)
+                      predicate = Q(**{f"{owned}__in": aliases})
+                      match |= predicate
+                      flags[f"matched_{field}"] = Case(
+                          When(predicate, then=Value(True)), default=Value(False), output_field=BooleanField(),
+                      )
+                  rows = list(Ean.objects.exclude(kid_id=KID).annotate(**trims)
+                              .filter(match).annotate(**flags).order_by("kid_id")
+                              .values("kid_id", "kid__account", *flags)[:6])
+                  transaction.set_rollback(True)
+          except DatabaseError:
+              fail("read_unverified")
+
+          matches = []
+          for row in rows[:5]:
+              kid_id, account = row["kid_id"], row["kid__account"]
+              matched = [field for field in fields if row[f"matched_{field}"] is True]
+              if (type(kid_id) is not int or not 0 < kid_id < 2**63 or kid_id == KID or not matched):
+                  fail("read_unverified")
+              matches.append({"kid_id": kid_id, "account": account if account in ("JV", "XL") else "OTHER",
+                              "fields": matched})
+          print("status=200 " + json.dumps({"matches": matches, "more_matches": len(rows) > 5},
+                                          ensure_ascii=True, separators=(",", ":")))
+          PY
+          REMOTE
+          )" || rc=$?
+          item='\{"kid_id":[1-9][0-9]{0,18},"account":"(JV|XL|OTHER)","fields":\["[a-z][a-z0-9_]{0,39}"(,"[a-z][a-z0-9_]{0,39}"){0,31}\]\}'
+          prefix='^status=200 \{"matches":\['
+          suffix='\],"more_matches":(true|false)\}$'
+          success="$prefix($item(,$item){0,4})?$suffix"
+          if (( rc == 0 && ${#result} <= 8000 )) && [[ "$result" =~ $success ]]; then
+            printf '%s\n' "$result"
+          elif [[ "$result" =~ ^status=(stage_mismatch|stage_busy|configuration_unavailable|kid_not_eligible|read_unverified)$ ]]; then
+            printf '%s\n' "$result"
+            exit 1
+          else
+            fail read_unavailable
+          fi
