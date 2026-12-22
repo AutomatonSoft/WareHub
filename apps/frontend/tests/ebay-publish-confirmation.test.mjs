@@ -152,6 +152,8 @@ test("eBay requires confirmation and publishes each account with its own draft a
     // VM-extracted React handlers need these closure bindings explicitly.
     temuCandidate: { value: "previous TEMU selection" },
     selectedTemu: true,
+    temuTileStatus: "unavailable",
+    setTemuTileStatus: (value) => { context.temuTileStatus = value; },
     setTemuCandidate: (value) => { context.temuCandidate = value; },
     setSelectedTemu: (value) => { context.selectedTemu = value; },
     setSelectedPublishSiteIds: (ids) => { context.selectedPublishSiteIds = ids; },
@@ -163,6 +165,7 @@ test("eBay requires confirmation and publishes each account with its own draft a
   assert.equal(context.open, true);
   assert.equal(context.temuCandidate, null);
   assert.equal(context.selectedTemu, false);
+  assert.equal(context.temuTileStatus, "checking");
   assert.deepEqual([...context.selectedPublishSiteIds], ["ebay-dep"]);
   assert.equal(calls.length, 0);
   context.selectedPublishSiteIds = new Set(sites.map((site) => site.id));
