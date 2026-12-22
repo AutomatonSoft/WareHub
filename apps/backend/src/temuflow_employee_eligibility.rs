@@ -1,4 +1,6 @@
 //! Stage-internal JV intake eligibility; no identity/session minting.
+use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
+
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -49,6 +51,29 @@ fn permitted(headers: &HeaderMap, configured: &str) -> bool {
     }
 }
 
+fn configured_token() -> Option<String> {
+    let raw = std::env::var("TEMUFLOW_JV_ELIGIBILITY_TOKEN_FILE").ok()?;
+    let path = Path::new(&raw);
+    if !path.is_absolute() || !path.symlink_metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    // Fixed, read-only Stage mount; it must remain a private regular file.
+    let file = File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.mode() & 0o077 != 0 || metadata.nlink() != 1 {
+        return None;
+    }
+    let mut data = String::new();
+    file.take(130).read_to_string(&mut data).ok()?;
+    if data.len() > 129 {
+        return None;
+    }
+    if data.ends_with('\n') {
+        data.pop();
+    }
+    Some(data)
+}
+
 pub(crate) async fn employee_eligible(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -57,7 +82,7 @@ pub(crate) async fn employee_eligible(
     if state.app_env != "stage" {
         return no_store(StatusCode::NOT_FOUND);
     }
-    let configured = std::env::var("TEMUFLOW_JV_ELIGIBILITY_TOKEN").unwrap_or_default();
+    let configured = configured_token().unwrap_or_default();
     if !permitted(&headers, &configured) {
         return no_store(StatusCode::UNAUTHORIZED);
     }

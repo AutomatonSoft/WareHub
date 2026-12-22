@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
 import hmac
 import json
 import logging
+import os
+import stat
 import re
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -18,6 +21,7 @@ from ..infra.settings import settings
 from ..infra.temuflow_capability import RecordOnlyBinding
 from ..infra.temuflow_client import operation_request_fingerprint
 from ..infra.temuflow_frozen_submission import _freeze
+from ..infra.temuflow_journal_provision import JOURNAL, LOCK_NAME
 from ..infra.temuflow_system_claim import SystemIntakeLedger
 from ..infra.temuflow_warehub_identity import recheck_jv_employee
 from .temuflow_record_only import RecordOnlyIntake
@@ -112,6 +116,26 @@ def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, i
 
 
 def tick(*, read_policy, open_store, read_inventory):
+    # A single active runner per persistent volume, not a process-local mutex.
+    if Path(settings.temuflow_pending_store_path) != JOURNAL:
+        raise ValueError("Record-only worker requires the fixed Stage durable journal")
+    path = JOURNAL.parent / LOCK_NAME
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        metadata = os.fstat(fd)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                or metadata.st_mode & 0o077 or metadata.st_nlink != 1):
+            raise ValueError("Unsafe record-only runner lock")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _owned_tick(read_policy=read_policy, open_store=open_store, read_inventory=read_inventory)
+    finally:
+        os.close(fd)
+
+
+def _owned_tick(*, read_policy, open_store, read_inventory):
     # Runtime callbacks are already used by the trusted authenticated pending route.
     policy = read_policy()
     pin = PilotPin.load(settings.temuflow_record_only_pilot)
