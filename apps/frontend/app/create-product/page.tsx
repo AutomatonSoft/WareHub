@@ -2945,7 +2945,8 @@ export default function CreateProductPage() {
     if (currentTemu) {
       tasks.push(async () => {
         try {
-          const reply = await submitTemuV16PendingIntake(currentTemu.kidId, currentTemu.sourceEan, currentTemu.draft);
+          const reply = await submitTemuV16PendingIntake(
+            currentTemu.kidId, currentTemu.sourceEan, currentTemu.categorySchemaVersion, currentTemu.draft);
           if (!Number.isSafeInteger(reply.local_source_revision) || reply.local_source_revision < 1
               || !/^\d{13}$/.test(reply.temu_ean)) throw new Error("pending result unverified");
           showToast("TEMU: заявка сохранена в WareHub, не опубликована.", "success");

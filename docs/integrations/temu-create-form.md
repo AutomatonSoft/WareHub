@@ -7,15 +7,19 @@
 - Standard visual description editor is preview-only for TEMU. Its frame
   receives HTML-escaped plain text, pastes plain text, refuses image/markup
   drag/drop, and only normalized text is sent in the existing v1.6 draft.
-- Standard gallery: previews, delete, selection, order and local browser
-  files. Blob previews are never sent to a marketplace. Replace local-only
-  or broken images with accessible HTTPS sources; use the optional
-  single-image link control. No upload/write is performed while drafting.
+- Standard gallery: previews, delete, selection and order. Explicitly
+  selecting image files uploads through the existing authenticated WareHub
+  image service; merely opening or editing the draft uploads nothing. Only
+  confirmed HTTPS links enter the draft, and the form never retries a
+  failed upload automatically. Broken photos must be removed or replaced.
 - Search only the seller's authenticated verified cache tree, require a
   named selectable leaf and matching schema version. Cache unavailable
   means explicit unavailable state, no guessed ID/category/attributes.
-  Only required authoritative finite-option attributes with no dependency
-  or unit are selectable here. Unsupported required rules visibly block.
+  Tree and schema observations expire after seven days. Only required
+  attributes normalized by the server as verified single-select with no
+  dependency or unit are editable. Unknown controls or constraint shapes
+  visibly block submission. Both entry points bind the exact current
+  category schema version for server admission.
 - Remaining technically required 1.6 inputs (including VAT, origin, package
   and variant) are grouped, not removed from the server contract. VAT has
   no confirmed editor rate source yet; do not guess or silently default.

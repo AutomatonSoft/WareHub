@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
-import { loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
+import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
 import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
 import { useLanguage } from "../use-labels";
 import { fetchInventoryRowsByKid } from "../../components/inventory/inventory-api";
+import { uploadProductImages } from "../../components/editor/product-image-api";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { categoryDetailsCopy, isSelectableTemuCategory, TemuCategoryPicker, type TemuAttribute, type TemuCategory, type TemuCategorySchema } from "./temu-category-picker";
@@ -64,16 +65,22 @@ const packagingLabels = {
 } as const;
 
 const galleryLabels = {
-  en: { add: "Add an image link", upload: "Add local previews", empty: "No photos yet", remove: "Remove photo",
-    local: "Local files are previews only. Replace them with accessible image links before submitting.",
+  en: { add: "Add an image link", upload: "Upload photos", empty: "No photos yet", remove: "Remove photo",
+    uploading: "Uploading photos to WareHub…", uploaded: "Photos uploaded to WareHub.",
+    uploadFailed: "WareHub did not confirm all photos. Check the gallery; nothing will retry automatically.",
+    invalidFiles: "Choose JPEG, PNG or WebP: up to 10 MB per file, 25 MB per upload, 50 photos total.",
     broken: "Remove or replace photos that failed to load.", details: "Product and shipping details",
     unknown: "WareHub intake not confirmed. Check its status before trying again.", link: "Add photo" },
-  ru: { add: "Добавить фото по ссылке", upload: "Добавить файлы для просмотра", empty: "Пока нет фотографий", remove: "Удалить фото",
-    local: "Загруженные с устройства файлы доступны только для просмотра. Перед отправкой добавьте доступные ссылки.",
+  ru: { add: "Добавить фото по ссылке", upload: "Загрузить фото", empty: "Пока нет фотографий", remove: "Удалить фото",
+    uploading: "Загружаю фотографии в WareHub…", uploaded: "Фотографии загружены в WareHub.",
+    uploadFailed: "WareHub не подтвердил все фотографии. Проверьте галерею; автоматического повтора не будет.",
+    invalidFiles: "Выберите JPEG, PNG или WebP: до 10 МБ на файл, до 25 МБ за загрузку и не больше 50 фото всего.",
     broken: "Удалите или замените фотографии, которые не загрузились.", details: "Данные товара и доставки",
     unknown: "Приём заявки не подтверждён. Проверьте статус в WareHub перед повтором.", link: "Добавить фото" },
-  de: { add: "Bildlink hinzufügen", upload: "Lokale Vorschau hinzufügen", empty: "Noch keine Fotos", remove: "Foto entfernen",
-    local: "Lokale Dateien sind nur Vorschauen. Vor der Übermittlung durch erreichbare Bildlinks ersetzen.",
+  de: { add: "Bildlink hinzufügen", upload: "Fotos hochladen", empty: "Noch keine Fotos", remove: "Foto entfernen",
+    uploading: "Fotos werden in WareHub hochgeladen…", uploaded: "Fotos wurden in WareHub hochgeladen.",
+    uploadFailed: "WareHub hat nicht alle Fotos bestätigt. Prüfen Sie die Galerie; kein automatischer Wiederholungsversuch.",
+    invalidFiles: "JPEG, PNG oder WebP: je Datei bis 10 MB, je Upload bis 25 MB, insgesamt höchstens 50 Fotos.",
     broken: "Nicht geladene Fotos entfernen oder ersetzen.", details: "Produkt- und Versanddetails",
     unknown: "Annahme nicht bestätigt. Vor einem neuen Versuch den Status in WareHub prüfen.", link: "Foto hinzufügen" },
 } as const;
@@ -92,12 +99,23 @@ function safeTextDocument(value: string) {
   })[c] ?? c) + "</div>";
 }
 
+function TemuVisualDescription({ value, label, onChange }: {
+  value: string; label: string; onChange: (value: string) => void;
+}) {
+  // Freeze srcDoc for the editor's mount so typing doesn't recreate the
+  // iframe. An authorized remount starts from the last plain draft value.
+  const [preview] = useState(() => safeTextDocument(value));
+  return <JvDescriptionEditor description={value} previewHtml={preview}
+    mode="preview" previewOnly descriptionLabel={label} codeLabel="" previewLabel=""
+    onModeChange={() => {}} onChange={html => onChange(normalizeHtmlToText(html.replace(/&nbsp;/gi, " ")))} />;
+}
+
 type Snapshot = { account: string | null; quantity: number | null; sourceEan: string | null; linkedTemuEan: string | null };
 type WireInventory = { main_ean_jv?: unknown; temu_ean?: unknown };
 type Source = { title: string; description: string; images: string[] };
 const ean = (value: unknown) => typeof value === "string" && /^\d{13}$/.test(value) ? value : null;
 
-export type TemuV16Candidate = { kidId: number; sourceEan: string; draft: TemuV16CreateDraft };
+export type TemuV16Candidate = { kidId: number; sourceEan: string; categorySchemaVersion: string; draft: TemuV16CreateDraft };
 export type TemuV16DraftHandle = { capture: () => TemuV16Candidate | null };
 
 export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
@@ -116,14 +134,18 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
   const [activePhoto, setActivePhoto] = useState("");
   const [imageLink, setImageLink] = useState("");
   const [broken, setBroken] = useState<Set<string>>(new Set());
-  const localPhotos = useRef(new Set<string>());
+  const uploadsInFlight = useRef(false);
+  const mounted = useRef(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState<string>();
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const list = items ?? [...new Set(source.images.filter(photoUrl))].slice(0, 50)
     .map(src => ({ id: src, src, isLocal: false }));
   const photoBlocked = list.some(photo => photo.isLocal || broken.has(photo.id));
   const initialDescription = normalizeHtmlToText(source.description.replace(/&nbsp;/gi, " "));
   const descriptionText = description ?? initialDescription;
-  const editedPreview = useRef<string | undefined>(undefined);
-  const [categories, setCategories] = useState<TemuCategory[] | null>(null);
+  const [catalog, setCatalog] = useState<{ rows: TemuCategory[]; observedAt: string } | null>(null);
+  const categories = catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
   const [categoryLoading, setCategoryLoading] = useState(false);
   const [categoryId, setCategoryId] = useState("");
   const [schema, setSchema] = useState<TemuCategorySchema | null>(null);
@@ -134,7 +156,7 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
   const verifiedSchema = schema?.category_id === categoryId && schema.schema_version === selectedCategory?.schema_version ? schema : null;
   const required = verifiedSchema?.attributes.filter(attr => attr.required) ?? [];
   function attributeKind(attr: TemuAttribute): "select" | null {
-    if (attr.depends_on != null || (Array.isArray(attr.units) ? attr.units.length > 0 : attr.units != null)) return null;
+    if (attr.input_kind !== "single_select" || attr.depends_on != null || (Array.isArray(attr.units) ? attr.units.length > 0 : attr.units != null)) return null;
     return attr.allowed_values.length ? "select" : null;
   }
   const unsupported = required.some(attr => attributeKind(attr) === null);
@@ -145,18 +167,42 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
   function capturedDraft(form: HTMLFormElement) {
     const fields = new FormData(form);
     const draft = parseTemuV16CreateDraft(key => String(fields.get(key) ?? ""));
-    if (!draft || !knownAttributes) return null;
-    return {...draft, ...(required.length ? { attributes: required.map(attr => ({key: attr.key, values: [attributeValues[attr.key].trim()]})) } : {}) };
+    if (!draft || !knownAttributes || !verifiedSchema || !isFreshTemuCatalogObservation(verifiedSchema.observed_at)
+        || !isFreshTemuCatalogObservation(catalog?.observedAt)) return null;
+    return { categorySchemaVersion: verifiedSchema.schema_version,
+      draft: {...draft, ...(required.length ? { attributes: required.map(attr => ({key: attr.key, values: [attributeValues[attr.key].trim()]})) } : {})} };
   }
   function removePhoto(id: string) {
-    const target = list.find(photo => photo.id === id);
-    if (target?.isLocal && localPhotos.current.delete(target.src)) URL.revokeObjectURL(target.src);
-    setItems(list.filter(photo => photo.id !== id));
+    if (!uploadsInFlight.current) setItems(list.filter(photo => photo.id !== id));
   }
-  useEffect(() => {
-    const urls = localPhotos.current;
-    return () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); };
-  }, []);
+  async function addFiles(selection: FileList | null) {
+    if (!active || snapshot?.account !== "JV" || failed || busy || uploadsInFlight.current) return;
+    const files = Array.from(selection ?? []);
+    if (!files.length) return;
+    if (files.length + list.length > 50 || files.reduce((sum, file) => sum + file.size, 0) > 25_000_000 || files.some(file =>
+      !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size <= 0 || file.size > 10_000_000)) {
+      setUploadMessage(gallery.invalidFiles);
+      return;
+    }
+    uploadsInFlight.current = true;
+    setUploading(true);
+    setUploadMessage(gallery.uploading);
+    try {
+      const urls = await uploadProductImages(files);
+      if (!mounted.current) return;
+      if (urls.length !== files.length || urls.some(url => !photoUrl(url))) throw new Error("Invalid WareHub upload confirmation");
+      const known = new Set(list.map(item => item.src));
+      const additions = [...new Set(urls)].filter(src => !known.has(src)).map(src => ({id: src, src, isLocal: false}));
+      setItems([...list, ...additions]);
+      if (additions.length) setActivePhoto(additions[0].id);
+      setUploadMessage(gallery.uploaded);
+    } catch {
+      if (mounted.current) setUploadMessage(gallery.uploadFailed);
+    } finally {
+      uploadsInFlight.current = false;
+      if (mounted.current) setUploading(false);
+    }
+  }
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -193,8 +239,8 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
     const stop = new AbortController();
     setCategoryLoading(true);
     void loadTemuCategories(stop.signal).then(rows => {
-      if (!stop.signal.aborted) setCategories(rows);
-    }).catch(() => { if (!stop.signal.aborted) setCategories(null); })
+      if (!stop.signal.aborted) setCatalog(rows);
+    }).catch(() => { if (!stop.signal.aborted) setCatalog(null); })
       .finally(() => { if (!stop.signal.aborted) setCategoryLoading(false); });
     return () => stop.abort();
   }, [active, snapshot?.account, kidId]);
@@ -210,13 +256,13 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
     return () => stop.abort();
   }, [active, categoryId, selectedCategory?.schema_version]);
 
-  const ready = !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
+  const ready = !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
   useImperativeHandle(draftHandle, () => ({
     capture: () => {
-      if (!ready || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
-      const draft = capturedDraft(formRef.current);
-      return draft === null ? null : { kidId, sourceEan: snapshot.sourceEan, draft };
+      if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
+      const capture = capturedDraft(formRef.current);
+      return capture === null ? null : { kidId, sourceEan: snapshot.sourceEan, ...capture };
     },
   }));
 
@@ -225,9 +271,9 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
     : mode ? (ready ? t.inStock : t.pendingIdentity) : t.disabled;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || submitting.current || kidId === null || !snapshot?.sourceEan) return;
-    const draft = capturedDraft(event.currentTarget);
-    if (draft === null) {
+    if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
+    const capture = capturedDraft(event.currentTarget);
+    if (capture === null) {
       setResult(t.failed);
       return;
     }
@@ -235,7 +281,7 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
     setBusy(true);
     setResult(undefined);
     try {
-      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, draft);
+      const reply = await submitTemuV16PendingIntake(kidId, snapshot.sourceEan, capture.categorySchemaVersion, capture.draft);
       if (!Number.isSafeInteger(reply.local_source_revision) || reply.local_source_revision < 1 || !ean(reply.temu_ean)) {
         setSubmissionUncertain(true);
         setResult(gallery.unknown);
@@ -265,12 +311,9 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
           <Input name="title" required maxLength={500} value={name ?? source.title} onChange={e => setName(e.target.value)} />
         </label>
         <div className="md:col-span-2">
-          <JvDescriptionEditor description={descriptionText} previewHtml={editedPreview.current ?? safeTextDocument(initialDescription)}
-            mode="preview" previewOnly descriptionLabel={t.description} codeLabel="" previewLabel=""
-            onModeChange={() => {}} onChange={html => {
-              editedPreview.current ??= safeTextDocument(initialDescription);
-              setDescription(normalizeHtmlToText(html.replace(/&nbsp;/gi, " ")));
-            }} />
+          {active && !failed && snapshot?.account === "JV" && !busy
+            ? <TemuVisualDescription value={descriptionText} label={t.description} onChange={setDescription} />
+            : <p className="whitespace-pre-wrap">{snapshot?.account === "JV" ? descriptionText : ""}</p>}
           <input type="hidden" name="description" value={descriptionText} />
         </div>
         <div className="space-y-2 md:col-span-2">
@@ -279,18 +322,9 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
             thumbnailAlt={index => `${t.photos} ${index + 1}`} deleteAlt={index => `${gallery.remove} ${index + 1}`}
             onActiveItemChange={setActivePhoto} onDeleteItem={removePhoto}
             onImageError={id => setBroken(prev => prev.has(id) ? prev : new Set([...prev, id]))}
-            onFilesSelected={files => {
-              const next = [...list];
-              for (const file of Array.from(files ?? [])) {
-                if (next.length >= 50) break;
-                if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 10_000_000) continue;
-                const src = URL.createObjectURL(file);
-                localPhotos.current.add(src);
-                next.push({ id: src, src, file, isLocal: true });
-              }
-              setItems(next);
-            }}
+            onFilesSelected={files => void addFiles(files)}
             onMoveItem={(id, target) => {
+              if (uploadsInFlight.current) return;
               const from = list.findIndex(photo => photo.id === id), to = list.findIndex(photo => photo.id === target);
               if (from < 0 || to < 0 || from === to) return;
               const moved = [...list];
@@ -303,17 +337,17 @@ export function TemuJvCreatePanel({ kidId, active, source, draftHandle }: {
               <Input inputMode="url" aria-label={gallery.add} placeholder="https://" value={imageLink}
                 onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
                 onChange={event => setImageLink(event.target.value)} />
-              <Button type="button" variant="outline" disabled={!photoUrl(imageLink.trim()) || list.length >= 50}
+              <Button type="button" variant="outline" disabled={uploading || !photoUrl(imageLink.trim()) || list.length >= 50}
                 onClick={() => {
                   const src = imageLink.trim();
-                  if (!photoUrl(src) || list.some(photo => photo.src === src) || list.length >= 50) return;
+                  if (uploadsInFlight.current || !photoUrl(src) || list.some(photo => photo.src === src) || list.length >= 50) return;
                   setItems([...list, { id: src, src, isLocal: false }]);
                   setActivePhoto(src);
                   setImageLink("");
                 }}>{gallery.link}</Button>
             </div>
           </details>
-          {list.some(photo => photo.isLocal) && <p role="status" className="text-sm text-muted-foreground">{gallery.local}</p>}
+          {uploadMessage && <p role="status" className="text-sm text-muted-foreground">{uploadMessage}</p>}
           {list.some(photo => broken.has(photo.id)) && <p role="status" className="text-sm text-muted-foreground">{gallery.broken}</p>}
           <input type="hidden" name="photos" value={list.filter(photo => !photo.isLocal && !broken.has(photo.id)).map(photo => photo.src).join("\n")} />
         </div>
