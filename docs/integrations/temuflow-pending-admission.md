@@ -36,3 +36,23 @@ mapping for the JV integration. Both policy account and authoritative
 same-snapshot `Kid.account` must be JV; null or different accounts are
 denied. The policy starts disabled. This is an intake entitlement, never a
 Temu CREATE/publish authorization.
+
+## Default-off route candidate
+
+The exact new POST `/api/v1/orchestrator/temuflow/{kid}/pending-intake`
+stores a local intent only. Frontend stage forwards the browser bearer once,
+to the fixed internal WareHub orchestrator only, with redirects disabled.
+The orchestrator independently revalidates the sole Authorization bearer
+at fixed internal WareHub `/auth/me`; spoofed actor headers are irrelevant
+even if a request reaches the handler directly. No auth bearer goes to the
+inventory service or TEMUFLOW. The inventory request uses the existing
+service credential and fixed internal inventory host. Legacy routes are
+unchanged. The result contains only `local_source_revision`.
+
+The route is off in stage by default and unavailable outside stage. No actual
+policy identifiers or store path are supplied by this branch. Before enabling,
+verify Compose service identities and trusted internal network boundaries,
+including no public orchestrator/backend service ports; keep all token
+forwarding internal. Explicitly provision the private owner-only SQLite
+location and schema. Confirm exact owner-configured source/seller association
+with JV. No startup schema creation or provider/queue actions occur here.

@@ -16,6 +16,7 @@ from pydantic import Field
 from ..application.orchestrator_service import OrchestratorService
 from .marketplace_job_routes import router as marketplace_job_router
 from .product_editor_routes import router as product_editor_router
+from .temuflow_pending_routes import router as temuflow_pending_router
 from ..domain.models import (
     BatchJobStatusItem,
     BatchJobStatusRequest,
@@ -48,6 +49,7 @@ from ..infra.temuflow_client import TemuflowError
 router = APIRouter()
 router.include_router(product_editor_router)
 router.include_router(marketplace_job_router)
+router.include_router(temuflow_pending_router)
 logger = logging.getLogger("sofort_orchestrator")
 _JOB_INTAKE_TIMESTAMPS_MS = deque()
 _JOB_INTAKE_PRIORITY_TIMESTAMPS_MS = {

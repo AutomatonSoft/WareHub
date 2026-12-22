@@ -30,6 +30,12 @@ class Settings:
         self.base_url = os.getenv("DATABASE_SERVICE_BASE_URL", "http://localhost:8000").rstrip("/")
         self.service_auth_token = (os.getenv("ORCHESTRATOR_SERVICE_AUTH_TOKEN") or "").strip()
         self.app_env = os.getenv("APP_ENV", "")
+        self.temuflow_pending_enabled = os.getenv("TEMUFLOW_PENDING_ENABLED", "0") == "1"
+        self.temuflow_pending_policy_id = os.getenv("TEMUFLOW_PENDING_POLICY_ID", "")
+        self.temuflow_pending_seller = os.getenv("TEMUFLOW_PENDING_SELLER", "")
+        self.temuflow_pending_source = os.getenv("TEMUFLOW_PENDING_SOURCE", "")
+        self.temuflow_pending_namespace = os.getenv("TEMUFLOW_PENDING_NAMESPACE", "")
+        self.temuflow_pending_store_path = os.getenv("TEMUFLOW_PENDING_STORE_PATH", "")
         self.temuflow_real_read_enabled = os.getenv("TEMUFLOW_REAL_READ_ENABLED", "0") == "1"
         self.temuflow_real_read_key = os.getenv("TEMUFLOW_REAL_READ_KEY", "")
         self.temuflow_mock_enabled = os.getenv("TEMUFLOW_MOCK_ENABLED", "0") == "1"
