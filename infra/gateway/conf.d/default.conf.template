@@ -306,6 +306,11 @@ server {
     proxy_pass http://backend_upstream;
   }
 
+  # Internal backend capability: Docker service network only.
+  location ^~ /internal/temuflow/ {
+    return 404;
+  }
+
   location / {
     error_page 502 = @frontend_502;
     error_page 503 = @frontend_503;

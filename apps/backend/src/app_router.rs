@@ -138,6 +138,14 @@ pub(crate) fn build_app(state: AppState) -> Router {
         .route("/", get(backend_root_redirect))
         .nest("/api/v1", api_v1);
 
+    if state.app_env == "stage" {
+        app = app.route(
+            "/internal/temuflow/jv/employee-eligible",
+            post(crate::temuflow_employee_eligibility::employee_eligible)
+                .layer(DefaultBodyLimit::max(256)),
+        );
+    }
+
     let expose_uploads_public = state.app_env == "dev" || env_flag("EXPOSE_UPLOADS_PUBLIC", false);
     if expose_uploads_public {
         app = app.nest_service("/uploads", ServeDir::new("uploads"));

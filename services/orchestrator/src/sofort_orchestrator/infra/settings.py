@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -25,10 +26,48 @@ def _load_local_env() -> None:
 _load_local_env()
 
 
+def private_setting_file(name: str, *, limit: int) -> str:
+    raw = os.getenv(name, "")
+    if not raw or not Path(raw).is_absolute():
+        return ""
+    fd = None
+    try:
+        fd = os.open(raw, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            return ""
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            value = handle.read(limit + 1)
+        if not value or len(value) > limit:
+            return ""
+        return value.decode("utf-8").removesuffix("\n")
+    except (OSError, UnicodeError):
+        return ""
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 class Settings:
     def __init__(self) -> None:
         self.base_url = os.getenv("DATABASE_SERVICE_BASE_URL", "http://localhost:8000").rstrip("/")
         self.service_auth_token = (os.getenv("ORCHESTRATOR_SERVICE_AUTH_TOKEN") or "").strip()
+        self.app_env = os.getenv("APP_ENV", "")
+        self.temuflow_pending_enabled = os.getenv("TEMUFLOW_PENDING_ENABLED", "0") == "1"
+        self.temuflow_pending_policy_id = os.getenv("TEMUFLOW_PENDING_POLICY_ID", "")
+        self.temuflow_pending_seller = os.getenv("TEMUFLOW_PENDING_SELLER", "")
+        self.temuflow_pending_source = os.getenv("TEMUFLOW_PENDING_SOURCE", "")
+        self.temuflow_pending_namespace = os.getenv("TEMUFLOW_PENDING_NAMESPACE", "")
+        self.temuflow_pending_store_path = os.getenv("TEMUFLOW_PENDING_STORE_PATH", "")
+        self.temuflow_record_only_worker_enabled = os.getenv("TEMUFLOW_RECORD_ONLY_WORKER_ENABLED", "0") == "1"
+        self.temuflow_record_only_send_enabled = os.getenv("TEMUFLOW_RECORD_ONLY_SEND_ENABLED", "0") == "1"
+        self.temuflow_record_only_pilot = private_setting_file("TEMUFLOW_RECORD_ONLY_PILOT_FILE", limit=4096)
+        self.temuflow_record_only_api_key = private_setting_file("TEMUFLOW_RECORD_ONLY_API_KEY_FILE", limit=513)
+        self.temuflow_jv_eligibility_token = private_setting_file("TEMUFLOW_JV_ELIGIBILITY_TOKEN_FILE", limit=129)
+        self.temuflow_real_read_enabled = os.getenv("TEMUFLOW_REAL_READ_ENABLED", "0") == "1"
+        self.temuflow_real_read_key = os.getenv("TEMUFLOW_REAL_READ_KEY", "")
         self.temuflow_mock_enabled = os.getenv("TEMUFLOW_MOCK_ENABLED", "0") == "1"
         self.temuflow_mock_origin = os.getenv("TEMUFLOW_MOCK_ORIGIN", "http://127.0.0.1:8091")
         self.temuflow_mock_key = os.getenv("TEMUFLOW_MOCK_KEY", "")

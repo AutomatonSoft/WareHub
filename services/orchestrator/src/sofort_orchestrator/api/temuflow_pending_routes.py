@@ -1,0 +1,109 @@
+"""Stage-only local pending-intent route; no route to TEMUFLOW is used here."""
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import Field
+
+from ..application.temuflow_pending_admission import PendingIntakeAdmission, PendingIntakePolicy
+from ..domain.temuflow import ContractModel, TemuflowDraft
+from ..infra.http_client import HttpClient, RetryExhaustedError
+from ..infra.settings import settings
+from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
+
+
+router = APIRouter()
+_INVENTORY_ROOT = "http://services:8000/api/v1/kids"
+_CONFIG_VALUE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+class PendingBody(ContractModel):
+    ean: str = Field(min_length=8, max_length=14)
+    draft: TemuflowDraft
+
+
+def _read_configured_policy(*, allow_disabled: bool = False) -> PendingIntakePolicy:
+    if settings.app_env != "stage" or (not allow_disabled and not settings.temuflow_pending_enabled):
+        raise HTTPException(503, "TEMUFLOW_PENDING_DISABLED")
+    if (not all(_CONFIG_VALUE.fullmatch(value) for value in (
+        settings.temuflow_pending_policy_id, settings.temuflow_pending_seller,
+        settings.temuflow_pending_source, settings.temuflow_pending_namespace,
+    )) or not settings.service_auth_token or not settings.temuflow_pending_store_path):
+        raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE")
+    return PendingIntakePolicy(
+        settings.temuflow_pending_policy_id, settings.temuflow_pending_seller, settings.temuflow_pending_source,
+        settings.temuflow_pending_namespace, "JV", "stage", settings.temuflow_pending_enabled,
+    )
+
+
+def _open_existing_store(path: Path) -> sqlite3.Connection:
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("Private pending store unavailable")
+    folder, file = path.parent.stat(), path.stat()
+    if (file.st_uid != os.geteuid() or folder.st_uid != os.geteuid() or file.st_nlink != 1
+            or folder.st_mode & 0o077 or file.st_mode & 0o077):
+        raise ValueError("Private pending store unavailable")
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
+    try:
+        connection.execute("PRAGMA synchronous=FULL")
+    except sqlite3.Error:
+        connection.close()
+        raise
+    return connection
+
+
+def _inventory(http: HttpClient, kid: int) -> dict:
+    try:
+        reply = http.request(
+            "GET", f"{_INVENTORY_ROOT}/{kid}/temuflow-inventory-snapshot/",
+            headers={"X-WareHub-Service-Token": settings.service_auth_token}, timeout_seconds=4, retries=0,
+        )
+        if reply.status_code == 404:
+            raise HTTPException(404, "WAREHUB_KID_NOT_FOUND")
+        if reply.status_code != 200:
+            raise IdentityUnavailable
+        data = reply.json()
+        if not isinstance(data, dict):
+            raise IdentityUnavailable
+        return data
+    except (httpx.HTTPError, RetryExhaustedError, ValueError):
+        raise IdentityUnavailable from None
+
+
+@router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake", include_in_schema=False)
+def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request, response: Response):
+    policy = _read_configured_policy()
+    http = HttpClient(4, 0)
+    try:
+        try:
+            authorizations = request.headers.getlist("authorization")
+            if len(authorizations) != 1:
+                raise PermissionError
+            actor = revalidate_stage_actor(http, authorizations[0], app_env=policy.app_env)
+        except PermissionError:
+            raise HTTPException(401, "WAREHUB_AUTHORIZATION_REQUIRED") from None
+        admission = PendingIntakeAdmission(policy=policy, read_authoritative_inventory=lambda kid: _inventory(http, kid))
+        try:
+            conn = _open_existing_store(Path(settings.temuflow_pending_store_path))
+        except (OSError, ValueError, sqlite3.Error):
+            raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
+        with closing(conn):
+            try:
+                pending = admission.admit(conn, actor=actor, kid=kid_id, selected_ean=body.ean,
+                                          draft_input=body.draft.model_dump(exclude_unset=True))
+            except PermissionError:
+                raise HTTPException(403, "TEMUFLOW_INTAKE_NOT_AUTHORIZED") from None
+            except ValueError:
+                raise HTTPException(422, "TEMUFLOW_PENDING_INPUT_INVALID") from None
+        response.headers["Cache-Control"] = "no-store"
+        return {"local_source_revision": pending.source_revision}
+    except (IdentityUnavailable, sqlite3.Error):
+        raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
+    finally:
+        http.close()

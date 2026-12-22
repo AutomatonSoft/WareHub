@@ -266,6 +266,16 @@ jobs:
       - name: Validate stage compose config
         run: docker compose --env-file infra/deploy/stage/env.stage.sanitized.template -f infra/deploy/stage/docker-compose.yml config --quiet
 
+      - name: Validate dormant Stage TEMUFLOW record-only Compose overlay
+        env:
+          STAGE_TEMUFLOW_JV_ELIGIBILITY_FILE: /not-mounted-in-ci/jv-eligibility
+          STAGE_TEMUFLOW_RECORD_ONLY_PROVIDER_KEY_FILE: /not-mounted-in-ci/provider-key
+          STAGE_TEMUFLOW_RECORD_ONLY_PILOT_FILE: /not-mounted-in-ci/pilot
+        run: >-
+          docker compose --env-file infra/deploy/stage/env.stage.sanitized.template
+          -f infra/deploy/stage/docker-compose.yml
+          -f infra/deploy/stage/docker-compose.temuflow-record-only.yml config --quiet
+
       - name: Validate prod compose config
         run: docker compose --env-file infra/deploy/prod/env.prod.sanitized.template -f infra/deploy/prod/docker-compose.yml config --quiet
 
