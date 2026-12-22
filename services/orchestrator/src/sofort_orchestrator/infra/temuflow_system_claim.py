@@ -29,6 +29,7 @@ CREATE TABLE temuflow_system_intake (
     state TEXT NOT NULL CHECK (state IN ('PREPARED', 'SEND_STARTED', 'UNKNOWN', 'ACCEPTED', 'REJECTED')),
     command_id TEXT UNIQUE,
     record_only_request_id TEXT UNIQUE,
+    record_only_status TEXT,
     PRIMARY KEY (seller, kid),
     UNIQUE (seller, ean)
 )
@@ -117,7 +118,7 @@ class SystemIntakeLedger:
                     )
                 self._db.execute(
                     """INSERT INTO temuflow_system_intake VALUES
-                       (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', NULL, ?)""",
+                       (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', NULL, ?, NULL)""",
                     (p.seller, p.namespace, kid, ean, source_revision, digest, p.policy_id, p.source, fingerprint,
                      hashlib.sha256(body).hexdigest(), str(uuid4()),
                      str(uuid4()) if self._record_only_enabled else None),

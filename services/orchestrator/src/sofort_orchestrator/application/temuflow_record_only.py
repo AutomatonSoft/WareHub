@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
@@ -105,10 +106,14 @@ class RecordOnlyIntake:
         except (httpx.HTTPError, ValueError):
             raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED") from None
 
-    def evidence(self) -> AutomaticIntakeEvidence:
+    def evidence(self, *, readback_only: bool = False) -> AutomaticIntakeEvidence:
         try:
             _, payload = self._exchange("GET", EVIDENCE_PATH, {"X-Request-Id": str(uuid4())})
-            return decode_record_only_evidence(payload, expected=self._binding)
+            # Activation may install/rotate the provider policy after accepting intake.
+            # Only readback may observe that evolved policy; every POST requires the pinned value.
+            expected = (replace(self._binding, policy_version=payload.get("policy_version"))
+                        if readback_only else self._binding)
+            return decode_record_only_evidence(payload, expected=expected)
         except (CapabilityUnverified, TemuflowError):
             raise TemuflowError(503, "TEMUFLOW_RECORD_ONLY_EVIDENCE_UNVERIFIED") from None
 
@@ -133,12 +138,12 @@ class RecordOnlyIntake:
         return self._poll(ledger, kid=kid, claim=claim, acknowledgement=ack)
 
     def poll(self, ledger: SystemIntakeLedger, *, kid: int):
-        self.evidence()  # Recheck current authenticated scope; readiness never grants a repeat POST.
+        self.evidence(readback_only=True)  # Verify client/source/seller; policy can evolve after intake.
         return self._poll(ledger, kid=kid)
 
-    def accepted_product(self, ledger: SystemIntakeLedger, *, kid: int) -> dict:
+    def accepted_product(self, ledger: SystemIntakeLedger, *, kid: int):
         command = self.poll(ledger, kid=kid)
-        _, _, _, state, external_id, _ = ledger.record_only_receipt(kid=kid)
+        key, fingerprint, correlation_id, state, external_id, _ = ledger.record_only_receipt(kid=kid)
         if state != "ACCEPTED" or command is None or command.status != "ACCEPTED":
             raise TemuflowError(409, "TEMUFLOW_RECORD_ONLY_ACCEPTANCE_UNVERIFIED")
         _, product = self._exchange("GET", f"/products/{external_id}/", {"X-Request-Id": str(uuid4())})
@@ -146,7 +151,10 @@ class RecordOnlyIntake:
                 or product["revision"] != 1 or type(product.get("version")) is not int
                 or product["version"] != 1 or not isinstance(product.get("publication"), dict)):
             raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_ACCEPTANCE_UNVERIFIED")
-        return product
+        from .temuflow_real_status import project_real_publication
+        claim = SystemIntakeClaim(key, b"", external_id, 1, fingerprint,
+                                  record_only_request_id=correlation_id)
+        return project_real_publication(claim, exact_command=command, product=product)
 
     def _poll(self, ledger, *, kid, claim=None, acknowledgement=None):
         key, fingerprint, correlation_id, state, _, stored_command = ledger.record_only_receipt(kid=kid)

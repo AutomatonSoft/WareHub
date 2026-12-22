@@ -28,8 +28,8 @@ class PendingBody(ContractModel):
     draft: TemuflowDraft
 
 
-def _read_configured_policy() -> PendingIntakePolicy:
-    if settings.app_env != "stage" or not settings.temuflow_pending_enabled:
+def _read_configured_policy(*, allow_disabled: bool = False) -> PendingIntakePolicy:
+    if settings.app_env != "stage" or (not allow_disabled and not settings.temuflow_pending_enabled):
         raise HTTPException(503, "TEMUFLOW_PENDING_DISABLED")
     if (not all(_CONFIG_VALUE.fullmatch(value) for value in (
         settings.temuflow_pending_policy_id, settings.temuflow_pending_seller,
@@ -38,7 +38,7 @@ def _read_configured_policy() -> PendingIntakePolicy:
         raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE")
     return PendingIntakePolicy(
         settings.temuflow_pending_policy_id, settings.temuflow_pending_seller, settings.temuflow_pending_source,
-        settings.temuflow_pending_namespace, "JV", "stage", True,
+        settings.temuflow_pending_namespace, "JV", "stage", settings.temuflow_pending_enabled,
     )
 
 

@@ -1,0 +1,187 @@
+"""Dormant JV system runner for one owner-pinned WareHub record-only intent."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from uuid import UUID
+
+from ..domain.temuflow import product_identity, valid_available_quantity, valid_gtin
+from ..infra.http_client import HttpClient
+from ..infra.settings import settings
+from ..infra.temuflow_capability import RecordOnlyBinding
+from ..infra.temuflow_client import operation_request_fingerprint
+from ..infra.temuflow_frozen_submission import _freeze
+from ..infra.temuflow_system_claim import SystemIntakeLedger
+from .temuflow_record_only import RecordOnlyIntake
+from .temuflow_pending_admission import PendingIntakePolicy
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PilotPin:
+    kid: int
+    local_source_revision: int
+    ean: str
+    category_id: str
+    source_digest: str
+    provider_fingerprint: str
+    submitter_id: str
+    client_id: int
+    source_id: int
+    seller_id: int
+    policy_version: int | None
+
+    def __post_init__(self):
+        for value in (self.kid, self.local_source_revision, self.client_id, self.source_id, self.seller_id):
+            if type(value) is not int or not 0 < value < 2**63:
+                raise ValueError("Record-only pilot identity unavailable")
+        if self.policy_version is not None and (type(self.policy_version) is not int or not 0 < self.policy_version < 2**63):
+            raise ValueError("Record-only pilot identity unavailable")
+        if (
+            not isinstance(self.ean, str) or not re.fullmatch(r"[0-9]{13}", self.ean)
+            or not valid_gtin(self.ean) or not isinstance(self.category_id, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,17}", self.category_id)
+            or not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                       for value in (self.source_digest, self.provider_fingerprint))
+            or not isinstance(self.submitter_id, str)
+            or str(UUID(self.submitter_id)) != self.submitter_id or UUID(self.submitter_id).int == 0
+        ):
+            raise ValueError("Record-only pilot identity unavailable")
+
+    @classmethod
+    def load(cls, raw: str) -> PilotPin:
+        def unique(pairs):
+            data = dict(pairs)
+            if len(data) != len(pairs):
+                raise ValueError("Duplicate pilot pin")
+            return data
+        if not raw or len(raw) > 4096:
+            raise ValueError("Record-only pilot identity unavailable")
+        return cls(**json.loads(raw, object_pairs_hook=unique))
+
+
+def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, inventory: dict) -> str:
+    """Recompute authority from live WareHub inventory and the immutable employee draft."""
+    digest, frozen_bytes, body_bytes, actor = stored
+    frozen, body = json.loads(frozen_bytes), json.loads(body_bytes)
+    product = body["product"]
+    variant, = product["variants"]
+    if type(inventory.get("kid_id")) is not int or inventory["kid_id"] != pin.kid:
+        raise ValueError("WareHub inventory identity drifted")
+    eans = inventory.get("eans")
+    available = inventory.get("available_quantity")
+    if (
+        actor != pin.submitter_id
+        or inventory.get("schema") != "warehub-inventory-v1" or inventory.get("account") != "JV"
+        or not isinstance(eans, list) or not all(isinstance(ean, str) for ean in eans)
+        or not any(valid_gtin(ean) and ean.zfill(14) == pin.ean.zfill(14) for ean in eans)
+        or not valid_available_quantity(available) or variant.get("available_quantity") != available
+        or variant.get("ean") != pin.ean or product.get("category_id") != pin.category_id
+        or body.get("operation") != "create" or type(body.get("revision")) is not int or body["revision"] != 1
+        or product.get("product_id") != product_identity(policy.namespace, pin.kid)
+        or body != frozen.get("request") or _freeze(body) != body_bytes
+    ):
+        raise ValueError("The pinned WareHub source or submitter changed")
+    refreshed = {
+        "schema": "warehub-create-intent-v1", "seller": policy.seller, "namespace": policy.namespace,
+        "source": policy.source, "inventory": {
+            "kid_id": pin.kid, "account": "JV", "eans": sorted(set(eans)), "available_quantity": available,
+        },
+        "request": body,
+    }
+    encoded = _freeze(refreshed)
+    recomputed = hashlib.sha256(encoded).hexdigest()
+    if (
+        encoded != frozen_bytes or not hmac.compare_digest(pin.source_digest, recomputed)
+        or not hmac.compare_digest(digest, recomputed)
+        or not hmac.compare_digest(pin.provider_fingerprint, operation_request_fingerprint(
+            external_product_id=product["product_id"], if_match=0, body=body, record_only=True,
+        ))
+    ):
+        raise ValueError("The pinned WareHub request changed")
+    return recomputed
+
+
+def tick(*, read_policy, open_store, read_inventory):
+    # Runtime callbacks are already used by the trusted authenticated pending route.
+    policy = read_policy()
+    pin = PilotPin.load(settings.temuflow_record_only_pilot)
+    send = settings.temuflow_record_only_send_enabled and policy.enabled is True
+    with closing(open_store(Path(settings.temuflow_pending_store_path))) as db:
+        # Explicitly provision the persistent journal; never run DDL on service start.
+        ledger = SystemIntakeLedger(db, policy=policy, claim_enabled=send, record_only_enabled=True)
+        existing = db.execute(
+            """SELECT state, source_revision, source_digest, request_fingerprint, record_only_request_id, record_only_status
+               FROM temuflow_system_intake WHERE seller=? AND namespace=? AND kid=? AND policy_id=? AND policy_source=?""",
+            (policy.seller, policy.namespace, pin.kid, policy.policy_id, policy.source),
+        ).fetchone()
+        client = RecordOnlyIntake(
+            enabled=True, app_env=settings.app_env, api_key=settings.temuflow_record_only_api_key,
+            timeout_seconds=8, binding=RecordOnlyBinding(
+                pin.client_id, pin.source_id, pin.seller_id, pin.policy_version, enabled=True,
+            ),
+        )
+        if existing is not None:
+            state, revision, digest, fingerprint, correlation_id, saved_status = existing
+            if (revision != pin.local_source_revision or digest != pin.source_digest
+                    or fingerprint != pin.provider_fingerprint or not correlation_id):
+                return
+            if state in {"SEND_STARTED", "UNKNOWN"}:
+                client.poll(ledger, kid=pin.kid)
+                return
+            if state == "ACCEPTED":
+                if saved_status and json.loads(saved_status).get("state") in {"create_confirmed", "create_rejected"}:
+                    return
+                status = client.accepted_product(ledger, kid=pin.kid)
+                with db:
+                    db.execute(
+                        """UPDATE temuflow_system_intake SET record_only_status=?
+                           WHERE seller=? AND namespace=? AND kid=? AND record_only_request_id=? AND state='ACCEPTED' AND record_only_status IS ?""",
+                        (json.dumps(asdict(status), separators=(",", ":")), policy.seller, policy.namespace,
+                         pin.kid, correlation_id, saved_status),
+                    )
+                return
+            if state != "PREPARED":
+                return
+        if not send:
+            return
+        frozen = db.execute(
+            """SELECT source_digest, frozen_source, request_body, submitted_by
+               FROM temuflow_frozen_submission WHERE seller=? AND namespace=? AND kid=?
+               AND source_revision=? AND owner_policy_id=? AND policy_source=?
+               AND source_revision=(SELECT MAX(source_revision) FROM temuflow_frozen_submission
+                                    WHERE seller=? AND namespace=? AND kid=?)""",
+            (policy.seller, policy.namespace, pin.kid, pin.local_source_revision,
+             policy.policy_id, policy.source, policy.seller, policy.namespace, pin.kid),
+        ).fetchone()
+        if frozen is None:
+            return
+        http = HttpClient(4, 0)
+        try:
+            current_inventory = read_inventory(http, pin.kid)
+        finally:
+            http.close()
+        current_digest = verified_digest(pin, policy, frozen, current_inventory)
+        if existing is None:
+            ledger.prepare(kid=pin.kid, source_revision=pin.local_source_revision,
+                           verified_current_digest=current_digest)
+        client.send_first(ledger, kid=pin.kid, source_revision=pin.local_source_revision,
+                          verified_current_digest=current_digest)
+
+
+async def run_record_only_worker(**deps):
+    while True:
+        try:
+            await asyncio.to_thread(tick, **deps)
+        except Exception:
+            # No raw exceptions: they can contain upstream data or credentials.
+            log.warning("TEMUFLOW_RECORD_ONLY_TICK_DEFERRED")
+        await asyncio.sleep(60)
