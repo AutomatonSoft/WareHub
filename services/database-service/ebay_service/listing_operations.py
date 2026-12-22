@@ -399,6 +399,7 @@ def _execute_inventory_operation(
             marketplace_id=marketplace_id,
         )
         inventory_item, image_validation = prepare_inventory_images(inventory_item)
+        EbayOAuthClient.reserve_inventory_barcodes(inventory_item)
         if use_default_location:
             normalized_offer["merchantLocationKey"] = _default_merchant_location_key(client=client, account=account)
         client.create_or_replace_inventory_item(

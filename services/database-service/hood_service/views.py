@@ -11,6 +11,8 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from database.ean_ownership import EanOwnershipConflict
+from database.marketplace_barcode_dispatch import reserve_outbound_barcodes
 from database.idempotency import (
     build_request_hash,
     claim_or_replay,
@@ -492,6 +494,15 @@ class HoodFetchByEANAPIView(APIView):
             return Response(payload, status=status.HTTP_400_BAD_REQUEST)
         create_body = schema_serializer.validated_data
 
+        try:
+            reserve_outbound_barcodes("marketplace-barcode-dispatch.hood", (ean_value, create_body.get("ean")))
+        except (EanOwnershipConflict, ValueError) as exc:
+            conflict = isinstance(exc, EanOwnershipConflict)
+            payload = {"code": "hood_ean_reserved_for_temu" if conflict else "hood_ean_hold_unavailable"}
+            response_status = 409 if conflict else 503
+            finalize_error(idem_record, status_code=response_status, payload=payload, error_code=payload["code"])
+            return Response(payload, status=response_status)
+
         external_response = None
         last_error = None
         for candidate_url in build_create_urls(ean_value):
@@ -828,6 +839,15 @@ class HoodFetchByEANAPIView(APIView):
             changed_fields,
             json.dumps(patch_body, ensure_ascii=False, default=str)[:4000],
         )
+
+        try:
+            reserve_outbound_barcodes("marketplace-barcode-dispatch.hood", (ean_value, patch_body.get("ean")))
+        except (EanOwnershipConflict, ValueError) as exc:
+            conflict = isinstance(exc, EanOwnershipConflict)
+            payload = {"code": "hood_ean_reserved_for_temu" if conflict else "hood_ean_hold_unavailable"}
+            response_status = 409 if conflict else 503
+            finalize_error(idem_record, status_code=response_status, payload=payload, error_code=payload["code"])
+            return Response(payload, status=response_status)
 
         external_response = None
         last_error = None

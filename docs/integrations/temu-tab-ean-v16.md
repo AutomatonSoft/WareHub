@@ -68,3 +68,31 @@ both concurrent winners, historic imported-product/EANUsage aliases, and
 catalogue query cost before any flag is changed. Rollback must first
 disable intake and sending and drain active work; do not restore
 unguarded writers while a durable paired allocation exists.
+
+### Boundary of outbound barcode protection
+
+The Stage guards cover the repository-owned barcode-bearing OTTO,
+eBay Inventory and explicit Trading item specifics, Hood and Kaufland
+write paths. Stage records a canonical hold before those sends, without
+using a source SKU as proof and without releasing evidence on ambiguous
+transport errors. JV/XL local catalog writes and the pinned Shopware
+creation claim use the same lock.
+
+An eBay Trading relist is different: its wire request passes only an
+item ID, and this call site has no authoritative complete set of the
+remote item's inherited product and variation identifiers. Its locally
+linked source EAN cannot prove all of them. Other systems, direct
+seller dashboards, older deployments and existing remote products
+without canonical local evidence also remain outside this guarantee.
+Do not enable the generic shared-pool allocator on this evidence alone.
+
+For the first Stage record-only pilot, require an exact dedicated
+owner-authorized official EAN and verify its canonical aliases are not
+already in use, including separately authorized read-only checks for
+external channels with incomplete local evidence. Quiesce unguarded
+writers and inherited relists during the exact pilot window; no new
+provider calls were added to implement these guards. For general roll-
+out, reserve the TEMU barcode namespace at import in a dedicated,
+exclusive official pool and enforce that namespace across systems that
+can publish, including any out-of-repository writer. The dedicated pool
+and the external pilot evidence are not implemented or verified here.

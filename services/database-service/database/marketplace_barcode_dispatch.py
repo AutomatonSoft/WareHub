@@ -6,7 +6,7 @@ from django.db import transaction
 
 from .ean_ownership import canonical_gtin, normalized_ean, protect_catalog_eans
 
-SCOPES = ("marketplace-barcode-dispatch.otto", "marketplace-barcode-dispatch.ebay")
+SCOPES = tuple(f"marketplace-barcode-dispatch.{channel}" for channel in ("otto", "ebay", "hood", "kaufland"))
 
 
 def ebay_inventory_barcodes(item):
@@ -19,7 +19,7 @@ def ebay_inventory_barcodes(item):
         if not isinstance(fields, dict):
             continue
         for name, values in fields.items():
-            if not isinstance(name, str) or name.casefold() not in {"ean", "gtin", "upc", "isbn"}:
+            if not isinstance(name, str) or name.strip().casefold() not in {"ean", "gtin", "upc", "isbn"}:
                 continue
             barcodes.extend(values if isinstance(values, list) else (values,))
     return tuple(value for value in barcodes if type(value) in (str, int))

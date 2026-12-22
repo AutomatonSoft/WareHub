@@ -512,6 +512,7 @@ class EbayOAuthClient:
             item_fields.append(f"<PrimaryCategory><CategoryID>{xml_escape(category_id)}</CategoryID></PrimaryCategory>")
         item_specifics = legacy_item.get("item_specifics")
         if isinstance(item_specifics, dict):
+            EbayOAuthClient.reserve_inventory_barcodes({"product": {"aspects": item_specifics}})
             entries = []
             for name, values in item_specifics.items():
                 value_list = values if isinstance(values, list) else [values]

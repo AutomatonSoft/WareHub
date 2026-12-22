@@ -8,6 +8,8 @@ from django.utils import timezone
 
 from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership, unassigned_pool_items
 from catalog_core.models import ImportedProduct
+from hood_service.models import HoodApiResponseJV, HoodApiResponseXL, HoodProductSnapshot
+from kaufland.models import KauflandPublication, Product as KauflandCatalogProduct
 from otto_service.models import OttoProductJV, OttoProductXL, OttoPublication
 
 from .marketplace_barcode_dispatch import SCOPES
@@ -42,7 +44,8 @@ def _has_catalog_or_usage_alias(value):
     if catalog.exists() or usage.exists() or remote_claim.exists():
         return True
     if any(model.objects.annotate(barcode=Trim("ean")).filter(barcode__in=aliases).exists()
-           for model in (OttoPublication, OttoProductJV, OttoProductXL)):
+           for model in (OttoPublication, OttoProductJV, OttoProductXL, HoodApiResponseJV,
+                         HoodApiResponseXL, HoodProductSnapshot, KauflandPublication, KauflandCatalogProduct)):
         return True
     listing_match = Q(source_barcode__in=aliases)
     for alias in aliases:
