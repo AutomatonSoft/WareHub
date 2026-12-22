@@ -1952,6 +1952,7 @@ def _apply_otto_active_state(*, ean: str, site_key: str, controller: str, inacti
                 quantity = int(product["quantity"])
             except (KeyError, TypeError, ValueError) as exc:
                 raise OttoExternalAPIError("OTTO Quantity is invalid for activation.") from exc
+            OttoExternalProductsClient.reserve_product_barcodes([product])
             if quantity == 0:
                 update = client.create_or_update_products(
                     controller=controller,

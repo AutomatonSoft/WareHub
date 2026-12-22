@@ -8,8 +8,11 @@ from django.utils import timezone
 
 from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership, unassigned_pool_items
 from catalog_core.models import ImportedProduct
+from otto_service.models import OttoProductJV, OttoProductXL, OttoPublication
 
-from .models import EANPool, EANUsage, Ean, EanStatus, IdempotencyRecord, Kid, ProductAttributes, TemuEanAllocation
+from .marketplace_barcode_dispatch import SCOPES
+
+from .models import EANPool, EANUsage, Ean, EanStatus, EbayListing, IdempotencyRecord, Kid, ProductAttributes, TemuEanAllocation
 
 
 class _PoolAliasCommitted(ValueError):
@@ -32,10 +35,19 @@ def _has_catalog_or_usage_alias(value):
         barcode=Trim("ean"), source_barcode=Trim("source_ean_field"),
     ).filter(Q(barcode__in=aliases) | Q(source_barcode__in=aliases))
     usage = EANUsage.objects.annotate(barcode=Trim("ean__ean")).filter(barcode__in=aliases)
-    shopware = IdempotencyRecord.objects.filter(
-        scope="shopware.stage.jv.inactive.scalar.once", idem_key=f"ean:{canonical_gtin(value)}",
+    remote_claim = IdempotencyRecord.objects.filter(
+        scope__in=(*SCOPES, "shopware.stage.jv.inactive.scalar.once"),
+        idem_key=f"ean:{canonical_gtin(value)}",
     )
-    return catalog.exists() or usage.exists() or shopware.exists()
+    if catalog.exists() or usage.exists() or remote_claim.exists():
+        return True
+    if any(model.objects.annotate(barcode=Trim("ean")).filter(barcode__in=aliases).exists()
+           for model in (OttoPublication, OttoProductJV, OttoProductXL)):
+        return True
+    listing_match = Q(source_barcode__in=aliases)
+    for alias in aliases:
+        listing_match |= Q(legacy_ean_to_variation_sku__has_key=alias)
+    return EbayListing.objects.annotate(source_barcode=Trim("source_ean")).filter(listing_match).exists()
 
 
 @transaction.atomic

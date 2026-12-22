@@ -139,8 +139,22 @@ class OttoExternalProductsClient:
 
         return payload
 
+    @staticmethod
+    def reserve_product_barcodes(products: list[dict[str, Any]]) -> None:
+        from database.ean_ownership import EanOwnershipConflict
+        from database.marketplace_barcode_dispatch import reserve_outbound_barcodes
+
+        try:
+            reserve_outbound_barcodes("marketplace-barcode-dispatch.otto",
+                                       (product.get("ean") for product in products))
+        except EanOwnershipConflict:
+            raise OttoExternalAPIError("OTTO barcode is reserved for TEMU.", status_code=409) from None
+        except ValueError:
+            raise OttoExternalAPIError("OTTO barcode reservation unavailable.", status_code=503) from None
+
     def create_or_update_products(self, *, controller: str, products: list[dict[str, Any]]) -> Any:
         external_products = [_to_external_otto_product(product, controller=controller) for product in products]
+        self.reserve_product_barcodes(external_products)
         try:
             response = self._session.post(
                 f"{self._base_url}{self._upsert_endpoint}",
