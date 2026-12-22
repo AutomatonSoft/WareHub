@@ -16,6 +16,7 @@ from catalog_core.batch_shared import convert_amount as _convert_amount
 from .batch_service import _build_multilang_descriptions_for_site
 from .batch_defaults import DEFAULT_LOCALE_BY_SITE_KEY, DEFAULT_CURRENCY_BY_SITE_KEY
 from .batch_translation import _translate_jv_content_row
+from .shopware_legacy_guard import legacy_jv_write_blocked
 from .models import (
     ImportedProduct,
 )
@@ -250,6 +251,8 @@ class JVProductUpdateByEANAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if legacy_jv_write_blocked(site, site_key):
+            return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
         idem_record, idem_response = claim_idempotency_or_response(
             request=request,
             scope="jv.update_by_ean",
@@ -287,6 +290,8 @@ def update_and_push_jv_product_by_ean(
     to skip idempotency bookkeeping. Returns the same DRF ``Response`` objects
     as the view.
     """
+    if legacy_jv_write_blocked(site, site_key):
+        return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
     # When several products share this EAN (Sofort colour variants), target the exact one by
     # its article number from the payload; falls back to EAN-only resolution when absent.
     _artikelnr = ""
@@ -552,6 +557,8 @@ class JVProductCreateByEANAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if legacy_jv_write_blocked(site, site_key):
+            return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
         idem_record, idem_response = claim_idempotency_or_response(
             request=request,
             scope="jv.sync_by_ean",
@@ -756,6 +763,8 @@ def create_and_push_jv_product(*, site: str, site_key: str, payload_data: dict, 
     the view; callers outside request context can read ``.status_code`` and
     ``.data``.
     """
+    if legacy_jv_write_blocked(site, site_key):
+        return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
     serializer = ImportedProductCreateSerializer(data=payload_data or {})
     serializer.is_valid(raise_exception=True)
     payload = serializer.validated_data
@@ -893,6 +902,8 @@ class JVProductCreateAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if legacy_jv_write_blocked(site, site_key):
+            return Response({"code": "shopware_legacy_jv_write_blocked"}, status=409)
         serializer = ImportedProductCreateSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         payload = serializer.validated_data

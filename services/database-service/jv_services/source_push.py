@@ -6,6 +6,7 @@ from datetime import datetime
 import mysql.connector
 
 from .models import ImportedProduct
+from .shopware_legacy_guard import legacy_jv_write_blocked
 from .source_connection import mysql_connect as _mysql_connect
 from .source_schema import (
     table_exists as _table_exists,
@@ -276,6 +277,10 @@ def push_product_to_source(
     changed_scalar_fields: set[str] | None = None,
     changed_relations: set[str] | None = None,
 ):
+    if legacy_jv_write_blocked(product.site, product.site_key) or (
+        config.get("site_key") and legacy_jv_write_blocked(product.site, config["site_key"])
+    ):
+        raise ValueError("shopware_legacy_jv_write_blocked")
     retries = max(1, int(os.getenv("JV_SOURCE_DB_PUSH_RETRIES", "3")))
     retry_sleep_sec = max(0.0, float(os.getenv("JV_SOURCE_DB_PUSH_RETRY_SLEEP_SEC", "1.5")))
     last_error = None
@@ -330,6 +335,10 @@ def push_product_to_source(
 
 
 def create_product_in_source(config: dict, product: ImportedProduct) -> int:
+    if legacy_jv_write_blocked(product.site, product.site_key) or (
+        config.get("site_key") and legacy_jv_write_blocked(product.site, config["site_key"])
+    ):
+        raise ValueError("shopware_legacy_jv_write_blocked")
     conn = _mysql_connect(config)
     cur = conn.cursor()
     try:
