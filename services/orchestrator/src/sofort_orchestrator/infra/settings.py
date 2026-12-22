@@ -29,6 +29,9 @@ class Settings:
     def __init__(self) -> None:
         self.base_url = os.getenv("DATABASE_SERVICE_BASE_URL", "http://localhost:8000").rstrip("/")
         self.service_auth_token = (os.getenv("ORCHESTRATOR_SERVICE_AUTH_TOKEN") or "").strip()
+        self.app_env = os.getenv("APP_ENV", "")
+        self.temuflow_real_read_enabled = os.getenv("TEMUFLOW_REAL_READ_ENABLED", "0") == "1"
+        self.temuflow_real_read_key = os.getenv("TEMUFLOW_REAL_READ_KEY", "")
         self.temuflow_mock_enabled = os.getenv("TEMUFLOW_MOCK_ENABLED", "0") == "1"
         self.temuflow_mock_origin = os.getenv("TEMUFLOW_MOCK_ORIGIN", "http://127.0.0.1:8091")
         self.temuflow_mock_key = os.getenv("TEMUFLOW_MOCK_KEY", "")

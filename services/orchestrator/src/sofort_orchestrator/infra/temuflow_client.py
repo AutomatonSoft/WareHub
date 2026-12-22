@@ -30,6 +30,9 @@ class TemuflowClient:
             or not api_key or not 0 < timeout <= 60
         ):
             raise ValueError("TEMUFLOW mock mode requires a loopback origin, a test key and a bounded timeout")
+        self._configure(http, origin, api_key, timeout)
+
+    def _configure(self, http: HttpClient, origin: str, api_key: str, timeout: float) -> None:
         self.http = http
         self.base = origin.rstrip("/") + "/api/external/v1"
         self.api_key = api_key
@@ -97,3 +100,30 @@ class TemuflowClient:
     def categories(self, request_id: str, category_id: str | None = None) -> dict:
         path = f"/categories/{category_id}/schema/" if category_id is not None else "/categories/"
         return self._request("GET", path, request_id)
+
+
+_REAL_STAGE_ORIGIN = "https://temuflow.automatonsoft.de"
+_REAL_STAGE_READ_PATH = re.compile(
+    r"/(?:categories(?:/[0-9]{1,18}/schema)?|products/[A-Za-z0-9._-]{1,64}:kid:[1-9][0-9]{0,18})/"
+)
+
+
+class RealStageTemuflowReadClient(TemuflowClient):
+    """Unwired controlled real read transport; no operation submission or stock sync."""
+
+    def __init__(self, *, enabled: bool, app_env: str, api_key: str, timeout: float):
+        if enabled is not True or app_env != "stage":
+            raise ValueError("TEMUFLOW real read requires explicit enable and APP_ENV=stage")
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]{1,512}={0,2}", api_key) or not 0 < timeout <= 60:
+            raise ValueError("TEMUFLOW real read requires a separate read credential and bounded timeout")
+        self._configure(HttpClient(timeout, 0), _REAL_STAGE_ORIGIN, api_key, timeout)
+
+    def _request(self, method: str, path: str, request_id: str, *, payload=None, key=None, version=None) -> dict:
+        if method != "GET" or any(value is not None for value in (payload, key, version)):
+            raise TemuflowError(405, "TEMUFLOW_REAL_READ_ONLY")
+        if not _REAL_STAGE_READ_PATH.fullmatch(path):
+            raise TemuflowError(400, "TEMUFLOW_REAL_READ_PATH_NOT_ALLOWED")
+        return super()._request(method, path, request_id)
+
+    def close(self) -> None:
+        self.http.close()
