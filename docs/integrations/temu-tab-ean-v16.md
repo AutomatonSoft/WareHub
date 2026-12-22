@@ -11,7 +11,7 @@ The additive allocation model binds one WareHub JV KID, its exact current
 source EAN, one official imported pool entry, and the separate TEMU EAN to a
 server UUID. The private allocator is off by default and reachable only from the authenticated,
 owner-scoped pending flow when configured. It locks the authoritative source, quantity and
-allocation when called; pool selection checks checksum, GTIN14 alias
+allocation when called; the exact pool row checks checksum, GTIN14 alias
 collisions, and other EAN fields on the same item. The pending route verifies eligibility and the exact Stage KID before calling
 this service. Existing linked TEMU EANs without allocation proof fail
 closed. The allocator does not change any marketplace publication status.
@@ -84,7 +84,7 @@ remote item's inherited product and variation identifiers. Its locally
 linked source EAN cannot prove all of them. Other systems, direct
 seller dashboards, older deployments and existing remote products
 without canonical local evidence also remain outside this guarantee.
-Do not enable the generic shared-pool allocator on this evidence alone.
+No generic shared-pool fallback is enabled by this source.
 
 For the first Stage record-only pilot, require an exact dedicated
 owner-authorized official EAN and verify its canonical aliases are not
@@ -96,3 +96,35 @@ out, reserve the TEMU barcode namespace at import in a dedicated,
 exclusive official pool and enforce that namespace across systems that
 can publish, including any out-of-repository writer. The dedicated pool
 and the external pilot evidence are not implemented or verified here.
+
+### Exact Stage pin and guarded activation
+
+The pilot now requires all four static settings before allocation:
+`WAREHUB_TEMU_V16_KID_ID`, `WAREHUB_TEMU_V16_POOL_ID` (exact existing
+official row), `WAREHUB_TEMU_V16_SOURCE_EAN`, and
+`WAREHUB_TEMU_V16_POOL_EAN` (separate validated EAN-13). Changing a pin
+does not retarget an existing allocation. No scanning or next-free
+fallback; trusted user authorization, same-transaction quantity,
+historical collisions and durable proof apply to that exact row.
+Unknown/disputed identifiers or absent pool row block. Verification of
+external lineage and owner approval precede configuring any real value.
+
+Only the exact configured Stage pilot barcode accrues a new pre-send
+hold, and only if `WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED=1`. Unrelated
+barcodes and dormant setup add no new holds. Stage looks up exact
+canonical potential allocations by index so a committed allocation
+continues denying aliases even with guard/config off. The extra exact
+lookup has not been measured. Before changing any pin/guard, apply
+0055, stop admissions, drain old/in-flight writers, install identical
+guard/pin in every approved writer from the same build, verify, then
+allow the allocator separately. Never switch flags live while requests
+that previously passed without a hold are in flight. Pending and
+sender flags remain separate. Known bypasses remain pilot blockers.
+
+Allocator/snapshot and scoped outbound hold inputs use a 750 ms
+PostgreSQL lock wait budget per lock statement, not an end-to-end SLA.
+A timeout returns a closed/unavailable response, not a retry. Review
+transaction/query performance before activation. eBay checks centrally
+before the actual inventory PUT and repeats conservatively only on the
+path that might create a merchant location earlier; exact durable hold
+is idempotent. No bypass token is passed to the client.
