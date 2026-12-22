@@ -53,7 +53,7 @@ function parseDelivery(fields: typeof emptyDelivery, realIntake: boolean): Temuf
     throw new Error("Select the day type for both dispatch and transit.");
   }
   const daysForMarket = { market: "DE" as const, handling_days, transit_min_days, transit_max_days };
-  if (realIntake) return { ...daysForMarket, handling_day_type, transit_day_type };
+  if (realIntake) return { ...daysForMarket, handling_day_type, transit_day_type, availability_type: "in_stock" };
   if (handling_day_type !== transit_day_type) throw new Error("Different day types require real TEMUFLOW intake.");
   return { ...daysForMarket, day_type: handling_day_type };
 }
@@ -236,6 +236,7 @@ export function TemuflowProduct({ kidId }: { kidId: number }) {
               setEditDelivery(enabled);
             }} />Change delivery terms
         </label>}
+        {realIntake && <p>Product availability: In stock. WareHub verifies the actual quantity separately.</p>}
         {showDelivery && <fieldset className="space-y-2 rounded border p-3" disabled={busy}>
           <legend className="px-1 font-medium">Temu delivery terms · Germany</legend>
           <p className="text-xs text-muted-foreground">Use the terms for this product. The marketplace must support the selected terms before publication.</p>

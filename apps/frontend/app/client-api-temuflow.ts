@@ -4,12 +4,17 @@ const base = "/api/v1/orchestrator/temuflow";
 
 export type TemuflowOperation = "create" | "update" | "set_source_price" | "set_stock";
 type DayType = "business" | "calendar";
+export type TemuflowAvailabilityType = "in_stock" | "made_to_order";
 export type TemuflowFulfillment = {
   market: "DE";
   handling_days: number;
   transit_min_days: number;
   transit_max_days: number;
-} & ({ day_type: DayType } | { handling_day_type: DayType; transit_day_type: DayType });
+} & ({ day_type: DayType } | {
+  handling_day_type: DayType;
+  transit_day_type: DayType;
+  availability_type?: TemuflowAvailabilityType;
+});
 export type TemuflowSnapshot = {
   inventory: { kid_id: number; eans: string[]; recorded_quantity: number | null; available_quantity: number | null };
   publication: { state: string; fulfillment?: TemuflowFulfillment | null; version?: number; revision?: number; blockers?: string[]; error?: string };

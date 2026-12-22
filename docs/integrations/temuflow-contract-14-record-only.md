@@ -49,3 +49,11 @@ endpoint before a send (never retry against the 1.4 endpoint); the canonical
 provider fingerprint wrapper is unchanged. A new version does not relax JV
 account, claim, owner-policy, duplicate, provider readiness or marketplace
 publication gates. No configuration or real submission is included here.
+
+WareHub JV products are always stock-only. The real form has no availability
+selector or numeric marketplace product type. New split records freeze
+`fulfillment.availability_type: "in_stock"`; missing split input is filled
+server-side, and made-to-order is rejected, not relabelled. Existing 1.4
+bodies are untouched. An old split body without the required stock value
+cannot pass the 1.5 send gate and is not rewritten. The type is not a claim
+of sellable units: quantity remains the independently read WareHub value.

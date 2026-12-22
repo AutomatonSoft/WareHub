@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from ..domain.temuflow import SplitFulfillment, TemuflowDraft, operation_payload, product_identity, valid_available_quantity, valid_gtin
+from ..domain.temuflow import SplitFulfillment, TemuflowDraft, operation_payload, product_identity, stock_only_warehub_intake, valid_available_quantity, valid_gtin
 from .temuflow_client import operation_request_fingerprint
 
 
@@ -73,7 +73,7 @@ def freeze_submission(
     matched = next((ean for ean in eans if valid_gtin(ean) and ean.zfill(14) == selected_ean.zfill(14)), None)
     if matched is None:
         raise ValueError("Selected EAN is not linked to this KID")
-    draft = TemuflowDraft.model_validate(draft_input)
+    draft = stock_only_warehub_intake(TemuflowDraft.model_validate(draft_input))
     if draft.operation != "create" or not all((draft.fulfillment, draft.source_price, draft.images)):
         raise ValueError("A CREATE snapshot requires explicit price, delivery and images")
     external_id = product_identity(namespace, kid)

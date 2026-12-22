@@ -41,6 +41,14 @@ class Fulfillment(_FulfillmentDays):
 class SplitFulfillment(_FulfillmentDays):
     handling_day_type: DayType
     transit_day_type: DayType
+    availability_type: Literal["in_stock", "made_to_order"] | None = None
+
+    @field_validator("availability_type")
+    @classmethod
+    def reject_null_availability(cls, value):
+        if value is None:
+            raise ValueError("Omit an unspecified availability type")
+        return value
 
 
 _FULFILLMENT = TypeAdapter(Fulfillment | SplitFulfillment)
@@ -48,7 +56,11 @@ _FULFILLMENT = TypeAdapter(Fulfillment | SplitFulfillment)
 
 def record_only_delivery_contract(body: dict) -> str:
     terms = _FULFILLMENT.validate_python(body["product"]["fulfillment"])
-    return "1.5.0" if isinstance(terms, SplitFulfillment) else "1.4.0"
+    if isinstance(terms, SplitFulfillment):
+        if terms.availability_type != "in_stock":
+            raise ValueError("WareHub record-only intake requires in-stock terms for contract 1.5")
+        return "1.5.0"
+    return "1.4.0"
 
 
 
@@ -129,6 +141,17 @@ def valid_gtin(value: str) -> bool:
     return checksum % 10 == 0
 
 
+def stock_only_warehub_intake(draft: TemuflowDraft) -> TemuflowDraft:
+    terms = draft.fulfillment
+    if not isinstance(terms, SplitFulfillment):
+        return draft
+    if terms.availability_type == "made_to_order":
+        raise ValueError("WareHub intake does not accept made-to-order products")
+    if terms.availability_type is None:
+        return draft.model_copy(update={"fulfillment": terms.model_copy(update={"availability_type": "in_stock"})})
+    return draft
+
+
 def product_identity(namespace: str, kid_id: int) -> str:
     return f"{namespace}:kid:{kid_id}"
 
@@ -183,7 +206,7 @@ def publication_status(product: dict) -> dict:
     publication = product.get("publication") or {}
     payload = product.get("payload")
     try:
-        fulfillment = _FULFILLMENT.validate_python(payload.get("fulfillment")).model_dump() if isinstance(payload, dict) else None
+        fulfillment = _FULFILLMENT.validate_python(payload.get("fulfillment")).model_dump(exclude_none=True) if isinstance(payload, dict) else None
     except ValidationError:
         fulfillment = None
     preparation = publication.get("preparation") or {}

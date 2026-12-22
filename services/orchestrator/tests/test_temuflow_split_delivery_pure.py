@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.sofort_orchestrator.application.temuflow_record_only import _record_only_request
-from src.sofort_orchestrator.domain.temuflow import TemuflowDraft, operation_payload, publication_status
+from src.sofort_orchestrator.domain.temuflow import TemuflowDraft, operation_payload, publication_status, stock_only_warehub_intake
 from src.sofort_orchestrator.infra.temuflow_capability import (
     CapabilityUnverified, RecordOnlyBinding, decode_record_only_evidence,
 )
@@ -19,15 +19,20 @@ SPLIT = {**DAYS, "handling_day_type": "business", "transit_day_type": "calendar"
 PRODUCT = "wh-stage:kid:123"
 
 
-def request(terms):
+def request(terms, *, stock_only=False):
     draft = TemuflowDraft.model_validate({"operation": "create", "title": "Chair", "fulfillment": terms})
+    if stock_only:
+        draft = stock_only_warehub_intake(draft)
     return operation_payload(draft, product_id=PRODUCT, revision=1, ean="4069943933444", availability=1)
 
 
 @pytest.mark.parametrize(("terms", "version"), [(LEGACY, "1.4.0"), (SPLIT, "1.5.0")])
 def test_record_only_delivery_header_and_original_day_types(terms, version):
-    body = request(terms)
-    assert body["product"]["fulfillment"] == {"market": "DE", **terms}
+    body = request(terms, stock_only=True)
+    expected = {"market": "DE", **terms}
+    if version == "1.5.0":
+        expected["availability_type"] = "in_stock"
+    assert body["product"]["fulfillment"] == expected
     assert publication_status({"payload": body["product"]})["fulfillment"] == body["product"]["fulfillment"]
     fingerprint = operation_request_fingerprint(external_product_id=PRODUCT, if_match=0, body=body, record_only=True)
     claim = SystemIntakeClaim(str(uuid4()), json.dumps(body).encode(), PRODUCT, 1, fingerprint,
@@ -63,3 +68,26 @@ def test_transit_day_type_changes_provider_exact_fingerprint():
     args = dict(external_product_id=PRODUCT, if_match=0, record_only=True)
     split = operation_request_fingerprint(body=request(SPLIT), **args)
     assert split != operation_request_fingerprint(body=request(SPLIT | {"transit_day_type": "business"}), **args)
+
+
+def test_stock_only_intake_freezes_availability_without_overwriting_actual_quantity():
+    body = request(SPLIT, stock_only=True)
+    assert body == request(SPLIT | {"availability_type": "in_stock"}, stock_only=True)
+    assert body["product"]["fulfillment"]["availability_type"] == "in_stock"
+    assert body["product"]["variants"][0]["available_quantity"] == 1
+    assert "availability_type" not in request(LEGACY, stock_only=True)["product"]["fulfillment"]
+    with pytest.raises(ValueError, match="made-to-order"):
+        request(SPLIT | {"availability_type": "made_to_order"}, stock_only=True)
+    with pytest.raises(ValidationError):
+        request(SPLIT | {"availability_type": None}, stock_only=True)
+    with pytest.raises(ValidationError):
+        request(LEGACY | {"availability_type": "in_stock"}, stock_only=True)
+
+
+def test_old_split_body_without_stock_type_cannot_be_released_as_v15():
+    body = request(SPLIT)
+    fingerprint = operation_request_fingerprint(external_product_id=PRODUCT, if_match=0, body=body, record_only=True)
+    claim = SystemIntakeClaim(str(uuid4()), json.dumps(body).encode(), PRODUCT, 1, fingerprint,
+                              record_only_request_id=str(uuid4()), contract_version="1.5.0")
+    with pytest.raises(TemuflowError):
+        _record_only_request(claim, contract_version="1.5.0")
