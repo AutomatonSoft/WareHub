@@ -28,6 +28,7 @@ CREATE TABLE temuflow_system_intake (
     idempotency_key TEXT NOT NULL UNIQUE,
     state TEXT NOT NULL CHECK (state IN ('PREPARED', 'SEND_STARTED', 'UNKNOWN', 'ACCEPTED', 'REJECTED')),
     command_id TEXT UNIQUE,
+    record_only_request_id TEXT UNIQUE,
     PRIMARY KEY (seller, kid),
     UNIQUE (seller, ean)
 )
@@ -46,14 +47,17 @@ class SystemIntakeClaim:
     source_revision: int
     request_fingerprint: str
     if_match: int = 0
+    record_only_request_id: str | None = field(default=None, repr=False)
 
 
 class SystemIntakeLedger:
     """Uses the exact same pre-provisioned private store as the frozen snapshot."""
-    def __init__(self, connection: sqlite3.Connection, *, policy: PendingIntakePolicy, claim_enabled: bool = False):
+    def __init__(self, connection: sqlite3.Connection, *, policy: PendingIntakePolicy, claim_enabled: bool = False,
+                 record_only_enabled: bool = False):
         self._db = connection
         self._policy = policy
         self._claim_enabled = claim_enabled
+        self._record_only_enabled = record_only_enabled is True
 
     def _begin(self, *, claim: bool = True) -> None:
         if (self._policy.app_env != "stage" or self._policy.account != "JV"
@@ -106,31 +110,43 @@ class SystemIntakeLedger:
         try:
             with self._db:
                 self._begin()
-                digest, body, fingerprint, _, ean = self._eligible(kid, source_revision, verified_current_digest)
+                digest, body, fingerprint, external_id, ean = self._eligible(kid, source_revision, verified_current_digest)
+                if self._record_only_enabled:
+                    fingerprint = operation_request_fingerprint(
+                        external_product_id=external_id, if_match=0, body=json.loads(body), record_only=True,
+                    )
                 self._db.execute(
                     """INSERT INTO temuflow_system_intake VALUES
-                       (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', NULL)""",
+                       (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARED', NULL, ?)""",
                     (p.seller, p.namespace, kid, ean, source_revision, digest, p.policy_id, p.source, fingerprint,
-                     hashlib.sha256(body).hexdigest(), str(uuid4())),
+                     hashlib.sha256(body).hexdigest(), str(uuid4()),
+                     str(uuid4()) if self._record_only_enabled else None),
                 )
         except sqlite3.IntegrityError:
             raise SystemIntakeLocked("Seller product intake is already locked") from None
 
-    def start_once(self, *, kid: int, source_revision: int, verified_current_digest: str) -> SystemIntakeClaim:
+    def start_once(self, *, kid: int, source_revision: int, verified_current_digest: str,
+                   require_record_only: bool = False) -> SystemIntakeClaim:
+        if require_record_only is True and not self._record_only_enabled:
+            raise SystemIntakeLocked("Pending 1.4 record-only intake is not configured")
         p = self._policy
         if self._db.in_transaction:
             raise SystemIntakeLocked("System claim owns its SQLite transaction")
         with self._db:
             self._begin()
             digest, body, fingerprint, external_id, ean = self._eligible(kid, source_revision, verified_current_digest)
+            if self._record_only_enabled:
+                fingerprint = operation_request_fingerprint(
+                    external_product_id=external_id, if_match=0, body=json.loads(body), record_only=True,
+                )
             row = self._db.execute(
-                """SELECT idempotency_key FROM temuflow_system_intake WHERE seller=? AND namespace=?
+                """SELECT idempotency_key, record_only_request_id FROM temuflow_system_intake WHERE seller=? AND namespace=?
                    AND kid=? AND ean=? AND source_revision=? AND source_digest=? AND policy_id=?
                    AND policy_source=? AND request_fingerprint=? AND body_digest=? AND state='PREPARED'""",
                 (p.seller, p.namespace, kid, ean, source_revision, digest, p.policy_id, p.source, fingerprint,
                  hashlib.sha256(body).hexdigest()),
             ).fetchone()
-            if row is None:
+            if row is None or (row[1] is not None) != self._record_only_enabled:
                 raise SystemIntakeLocked("Pending intake is missing or already claimed")
             changed = self._db.execute(
                 """UPDATE temuflow_system_intake SET state='SEND_STARTED'
@@ -139,7 +155,8 @@ class SystemIntakeLedger:
             )
             if changed.rowcount != 1:
                 raise SystemIntakeLocked("Pending intake is already claimed")
-            attempt = SystemIntakeClaim(row[0], body, external_id, source_revision, fingerprint)
+            attempt = SystemIntakeClaim(row[0], body, external_id, source_revision, fingerprint,
+                                        record_only_request_id=row[1])
         return attempt
 
     def reconcile(self, *, kid: int, lookup_key: str, readback: CommandKeyReadback | None) -> None:
@@ -171,3 +188,18 @@ class SystemIntakeLedger:
                 "UPDATE temuflow_system_intake SET state=?, command_id=? WHERE idempotency_key=?",
                 (state, command_id, lookup_key),
             )
+
+    def record_only_receipt(self, *, kid: int) -> tuple[str, str, str, str, str, str | None]:
+        p = self._policy
+        if p.app_env != "stage" or p.account != "JV":
+            raise SystemIntakeLocked("Record-only readback is unavailable")
+        row = self._db.execute(
+            """SELECT idempotency_key, request_fingerprint, record_only_request_id, state, command_id
+               FROM temuflow_system_intake WHERE seller=? AND namespace=? AND kid=?
+               AND policy_id=? AND policy_source=? AND record_only_request_id IS NOT NULL
+               AND state IN ('SEND_STARTED', 'UNKNOWN', 'ACCEPTED', 'REJECTED')""",
+            (p.seller, p.namespace, kid, p.policy_id, p.source),
+        ).fetchone()
+        if row is None:
+            raise SystemIntakeLocked("Record-only readback is unavailable")
+        return row[0], row[1], row[2], row[3], product_identity(p.namespace, kid), row[4]

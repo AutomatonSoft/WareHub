@@ -131,7 +131,7 @@ class CommandKeyReadback:
     request_fingerprint: str = field(repr=False)
 
 
-def operation_request_fingerprint(*, external_product_id: str, if_match: int | None, body: dict) -> str:
+def operation_request_fingerprint(*, external_product_id: str, if_match: int | None, body: dict, record_only: bool = False) -> str:
     """Port of provider d1987b2 services.submit fingerprint; use the original JSON body."""
     if if_match is not None and (type(if_match) is not int or not 0 <= if_match <= 999_999_999):
         raise ValueError("If-Match must already be normalized")
@@ -139,8 +139,11 @@ def operation_request_fingerprint(*, external_product_id: str, if_match: int | N
         raise ValueError("Invalid external product ID")
     if not isinstance(body, dict) or not isinstance(body.get("operation"), str):
         raise ValueError("Missing operation in original request body")
+    fingerprint_input = {"kind": body["operation"], "id": external_product_id, "if_match": if_match, "body": body}
+    if record_only is True:
+        fingerprint_input["record_only"] = True
     canonical = json.dumps(
-        {"kind": body["operation"], "id": external_product_id, "if_match": if_match, "body": body},
+        fingerprint_input,
         sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
