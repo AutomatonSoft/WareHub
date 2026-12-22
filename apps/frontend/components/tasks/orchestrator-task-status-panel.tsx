@@ -39,6 +39,10 @@ type SourceErrors = Record<SourceKey, string>;
 type TaskWithSource = Task & { source: SourceKey };
 type StatusFilter = "all" | "queued" | "running" | "completed" | "failed";
 
+function temuflowAccepted(task: Task): boolean {
+  return Boolean(task.result?.results?.some(target => target.marketplace === "temu" && target.status === "success"));
+}
+
 const sourceKeys: SourceKey[] = ["orchestrator", "productEditor", "marketplace", "jvBatch"];
 const emptyStates: SourceStates = {
   orchestrator: { tasks: [], total: 0 },
@@ -58,10 +62,12 @@ function PublicationSubmissionNotice({ task }: { task: Task }) {
   const language = useLanguage();
   const submitted = getPendingPublicationMarketplaces(task.result?.results);
   const jobs = extractOttoJobs(task.result?.results ?? []);
-  if (!submitted.length && jobs.length === 0) return null;
+  const accepted = temuflowAccepted(task);
+  if (!accepted && !submitted.length && jobs.length === 0) return null;
   return <div className="mt-2 flex flex-col gap-2">
     {jobs.map(job => <OttoJobStatusButton key={`${job.controller}:${job.jobId}`} job={job} />)}
     {submitted.length ? <p className="text-xs text-amber-700">{publicationSubmissionMessage(submitted, language)}</p> : null}
+    {accepted ? <p className="text-xs text-amber-700">{language === "ru" ? "TEMUFLOW принял команду в mock-контуре. На Temu не опубликовано." : language === "de" ? "TEMUFLOW hat den Mock-Auftrag angenommen. Nicht auf Temu veröffentlicht." : "TEMUFLOW accepted the mock command. Not published on Temu."}</p> : null}
   </div>;
 }
 
@@ -120,6 +126,9 @@ function statusView(task: Task, labels: ReturnType<typeof useLabels>, language: 
     const partial = failed < rows.length;
     return { label: partial ? (language === "ru" ? "Частично выполнено" : language === "de" ? "Teilweise abgeschlossen" : "Partially completed") : labels.taskStatusesFailed,
       badgeClass: partial ? "bg-amber-50 text-amber-700" : "bg-destructive/10 text-destructive", lineClass: "bg-amber-500", icon: CircleAlert };
+  }
+  if (isCompleted(status) && temuflowAccepted(task)) {
+    return { label: language === "ru" ? "Принято в mock" : language === "de" ? "Im Mock angenommen" : "Accepted in mock", badgeClass: "bg-amber-50 text-amber-700", lineClass: "bg-amber-500", icon: Clock3 };
   }
   if (isCompleted(status) && getPendingPublicationMarketplaces(task.result?.results).length) {
     return { label: language === "ru" ? "Отправлено на проверку" : language === "de" ? "Zur Prüfung gesendet" : "Submitted for validation", badgeClass: "bg-amber-50 text-amber-700", lineClass: "bg-amber-500", icon: Clock3 };

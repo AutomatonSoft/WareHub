@@ -4,7 +4,9 @@ from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
 from .product_review_models import ReviewRetryInput, ReviewRetryReference
+from .temuflow import TemuflowDraft
 
 
 class Marketplace(str, Enum):
@@ -13,6 +15,7 @@ class Marketplace(str, Enum):
     KAUFLAND = "kaufland"
     OTTO = "otto"
     XLJV = "xljv"
+    TEMU = "temu"
 
 
 class FinalStatus(str, Enum):
@@ -118,6 +121,7 @@ class OrchestrateRequest(BaseModel):
     kid_id: int | None = Field(default=None, ge=1)
     actor_login: str = ""
     actor_name: str = ""
+    temuflow: TemuflowDraft | None = None
 
 
 class ErrorContract(BaseModel):

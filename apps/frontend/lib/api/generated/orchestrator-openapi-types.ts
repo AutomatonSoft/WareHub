@@ -486,6 +486,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/orchestrator/temuflow/{kid_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Temuflow Status
+         * @description GET /api/v1/orchestrator/temuflow/{kid_id}.
+         */
+        get: operations["orchestrator_get_api_v1_orchestrator_temuflow_kid_id"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orchestrator/temuflow/{kid_id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Temuflow Job
+         * @description POST /api/v1/orchestrator/temuflow/{kid_id}/jobs.
+         */
+        post: operations["orchestrator_post_api_v1_orchestrator_temuflow_kid_id_jobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/orchestrator/temuflow/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Temuflow Categories
+         * @description GET /api/v1/orchestrator/temuflow/categories.
+         */
+        get: operations["orchestrator_get_api_v1_orchestrator_temuflow_categories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/readyz": {
         parameters: {
             query?: never;
@@ -510,6 +570,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Attribute */
+        Attribute: {
+            /** Key */
+            key: string;
+            /** Values */
+            values: string[];
+        };
         /** BatchCreateJobItem */
         BatchCreateJobItem: {
             command: components["schemas"]["OrchestrateRequest"];
@@ -706,6 +773,23 @@ export interface components {
             /** Scheduled At Unix Ms */
             scheduled_at_unix_ms?: number | null;
         };
+        /** CreateJobResponse */
+        CreateJobResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Request Id */
+            request_id: string;
+            status: components["schemas"]["JobStatus"];
+        };
+        /** Dimensions */
+        Dimensions: {
+            /** Height */
+            height: number;
+            /** Length */
+            length: number;
+            /** Width */
+            width: number;
+        };
         /** ErrorContract */
         ErrorContract: {
             /** Code */
@@ -718,6 +802,26 @@ export interface components {
             message: string;
             /** Request Id */
             request_id: string;
+        };
+        /** Fulfillment */
+        Fulfillment: {
+            /**
+             * Day Type
+             * @enum {string}
+             */
+            day_type: FulfillmentDay_type;
+            /** Handling Days */
+            handling_days: number;
+            /**
+             * Market
+             * @default DE
+             * @constant
+             */
+            market: "DE";
+            /** Transit Max Days */
+            transit_max_days: number;
+            /** Transit Min Days */
+            transit_min_days: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -850,6 +954,13 @@ export interface components {
             operation: components["schemas"]["Operation"];
             payload: components["schemas"]["CanonicalPayload"];
             review_origin?: components["schemas"]["ReviewRetryReference"] | null;
+            temuflow?: components["schemas"]["TemuflowDraft"] | null;
+        };
+        /** Package */
+        Package: {
+            dimensions_mm: components["schemas"]["Dimensions"];
+            /** Weight G */
+            weight_g: number;
         };
         /** ProductEditorApplyRequest */
         ProductEditorApplyRequest: {
@@ -1237,6 +1348,74 @@ export interface components {
             /** Target */
             target: string;
         };
+        /** SourcePrice */
+        SourcePrice: {
+            /** Amount Minor */
+            amount_minor: number;
+            /**
+             * Currency
+             * @default EUR
+             * @constant
+             */
+            currency: "EUR";
+            /**
+             * Tax Basis
+             * @default gross
+             * @constant
+             */
+            tax_basis: "gross";
+            /**
+             * Type
+             * @default retail
+             * @constant
+             */
+            type: "retail";
+            /** Vat Rate Bps */
+            vat_rate_bps: number;
+        };
+        /** TemuflowDraft */
+        TemuflowDraft: {
+            /** Attributes */
+            attributes?: components["schemas"]["Attribute"][] | null;
+            /** Category Id */
+            category_id?: string | null;
+            /** Country Of Origin */
+            country_of_origin?: string | null;
+            /** Description */
+            description?: string | null;
+            dimensions_mm?: components["schemas"]["Dimensions"] | null;
+            fulfillment?: components["schemas"]["Fulfillment"] | null;
+            /** Images */
+            images?: string[] | null;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: TemuflowDraftOperation;
+            /** Packages */
+            packages?: components["schemas"]["Package"][] | null;
+            source_price?: components["schemas"]["SourcePrice"] | null;
+            /** Title */
+            title?: string | null;
+            /** Variations */
+            variations?: components["schemas"]["Variation"][] | null;
+            /** Weight G */
+            weight_g?: number | null;
+        };
+        /** TemuflowJobInput */
+        TemuflowJobInput: {
+            draft: components["schemas"]["TemuflowDraft"];
+            /**
+             * Ean
+             * @default
+             */
+            ean: string;
+            /**
+             * Submission Id
+             * Format: uuid
+             */
+            submission_id: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -1249,6 +1428,13 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** Variation */
+        Variation: {
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
         };
     };
     responses: never;
@@ -2080,6 +2266,103 @@ export interface operations {
             };
         };
     };
+    orchestrator_get_api_v1_orchestrator_temuflow_kid_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kid_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    orchestrator_post_api_v1_orchestrator_temuflow_kid_id_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kid_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemuflowJobInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    orchestrator_get_api_v1_orchestrator_temuflow_categories: {
+        parameters: {
+            query?: {
+                category_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     orchestrator_get_api_v1_readyz: {
         parameters: {
             query?: never;
@@ -2109,6 +2392,10 @@ export enum ChannelTargetEan_source {
     main = "main",
     pool = "pool"
 }
+export enum FulfillmentDay_type {
+    business = "business",
+    calendar = "calendar"
+}
 export enum JobPriority {
     urgent = "urgent",
     normal = "normal",
@@ -2125,7 +2412,8 @@ export enum Marketplace {
     hood = "hood",
     kaufland = "kaufland",
     otto = "otto",
-    xljv = "xljv"
+    xljv = "xljv",
+    temu = "temu"
 }
 export enum MarketplaceToggleJobResponseStatus {
     queued = "queued",
@@ -2179,4 +2467,10 @@ export enum ProductReviewItemState {
     pending = "pending",
     online = "online",
     unknown = "unknown"
+}
+export enum TemuflowDraftOperation {
+    create = "create",
+    update = "update",
+    set_source_price = "set_source_price",
+    set_stock = "set_stock"
 }

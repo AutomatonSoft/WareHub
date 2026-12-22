@@ -29,6 +29,11 @@ class Settings:
     def __init__(self) -> None:
         self.base_url = os.getenv("DATABASE_SERVICE_BASE_URL", "http://localhost:8000").rstrip("/")
         self.service_auth_token = (os.getenv("ORCHESTRATOR_SERVICE_AUTH_TOKEN") or "").strip()
+        self.temuflow_mock_enabled = os.getenv("TEMUFLOW_MOCK_ENABLED", "0") == "1"
+        self.temuflow_mock_origin = os.getenv("TEMUFLOW_MOCK_ORIGIN", "http://127.0.0.1:8091")
+        self.temuflow_mock_key = os.getenv("TEMUFLOW_MOCK_KEY", "")
+        self.temuflow_namespace = os.getenv("TEMUFLOW_NAMESPACE", "wh-mock")
+        self.temuflow_timeout = float(os.getenv("TEMUFLOW_HTTP_TIMEOUT_SECONDS", "8"))
         self.timeout_seconds = float(os.getenv("ORCHESTRATOR_HTTP_TIMEOUT_SECONDS", "8"))
         self.hood_timeout_seconds = float(os.getenv("ORCHESTRATOR_HOOD_TIMEOUT_SECONDS", "300"))
         self.kaufland_publish_timeout_seconds = float(os.getenv("ORCHESTRATOR_KAUFLAND_PUBLISH_TIMEOUT_SECONDS", "75"))

@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from .models import Client, EANPool, EANUsage, Ean, EanStatus, InventoryChangeLog, Kid, OrderItem, Orders, ProductAttributes, StatusProductInStock
+from .temuflow_stock_sync import enqueue_temuflow_stock_after_commit
 from .order_amounts import parse_order_amount
 from .inventory_audit_service import changed_fields, list_inventory_change_history, list_inventory_change_history_actors, purge_expired_inventory_change_history, record_inventory_change, request_actor, retained_inventory_history_photo_urls
 from .kid_number_utils import primary_kid_number
@@ -1502,6 +1503,7 @@ class KidCompositeUpdateAPIView(APIView):
 
             if audit_changes:
                 record_inventory_change(kid=kid, actor=request_actor(request), action="product_updated", changes=audit_changes)
+                enqueue_temuflow_stock_after_commit(kid.pk, audit_changes)
 
         if removed_photos:
             _delete_uploaded_photo_urls_safe(removed_photos, context="kid_composite_update", kid_id=kid.id)
@@ -2359,7 +2361,8 @@ class KidsBulkUpdateAPIView(APIView):
                     )
                 patch_data["price"] = parsed_price
             if "quantity" in raw:
-                quantity_raw = str(raw.get("quantity") or "").strip()
+                value = raw["quantity"]
+                quantity_raw = "" if value is None else str(value).strip()
                 if not quantity_raw:
                     patch_data["quantity"] = None
                 else:
@@ -2429,6 +2432,7 @@ class KidsBulkUpdateAPIView(APIView):
 
                 if audit_changes:
                     inventory_changes.append((kid, audit_changes))
+                    enqueue_temuflow_stock_after_commit(kid.pk, audit_changes)
 
         for kid, changes in inventory_changes:
             record_inventory_change(kid=kid, actor=request_actor(request), action="product_updated", changes=changes)

@@ -19,6 +19,8 @@ from ..infra.circuit_breaker import InMemoryCircuitBreaker
 from ..infra.ean_pool_gateway import EanPoolGateway
 from ..infra.marketplace_ean_mapping_gateway import MarketplaceEanMappingGateway
 from ..infra.marketplace_adapters import MarketplaceAdapters
+from ..infra.temuflow_client import TemuflowError
+from .temuflow_service import TemuflowService
 
 
 _EBAY_IDENTITY_FIELDS = {
@@ -38,12 +40,14 @@ class OrchestratorService:
         channel_limiter: InMemoryChannelLimiter | None = None,
         ean_pool_gateway: EanPoolGateway | None = None,
         marketplace_ean_mapping_gateway: MarketplaceEanMappingGateway | None = None,
+        temuflow: TemuflowService | None = None,
     ) -> None:
         self.adapters = adapters
         self.circuit_breaker = circuit_breaker
         self.channel_limiter = channel_limiter
         self.ean_pool_gateway = ean_pool_gateway
         self.marketplace_ean_mapping_gateway = marketplace_ean_mapping_gateway
+        self.temuflow = temuflow
 
     def execute(self, *, ean: str, request_id: str, command: OrchestrateRequest, job_id: str | None = None) -> OrchestrateResponse:
         results: list[ChannelResult] = []
@@ -54,6 +58,9 @@ class OrchestratorService:
 
         for channel in command.channels:
             target_label = _target_label(channel)
+            if channel.marketplace is Marketplace.TEMU:
+                results.append(self._execute_temuflow(ean, request_id, command, job_id))
+                continue
             if not self._supports_operation(channel.marketplace, command.operation):
                 results.append(
                     ChannelResult(
@@ -314,6 +321,23 @@ class OrchestratorService:
             )
 
         return OrchestrateResponse(request_id=request_id, status=_final_status(results), results=results)
+
+    def _execute_temuflow(self, ean: str, request_id: str, command: OrchestrateRequest, job_id: str | None) -> ChannelResult:
+        try:
+            if self.temuflow is None:
+                raise TemuflowError(503, "TEMUFLOW_DISABLED")
+            if not job_id or not command.kid_id or command.temuflow is None or not command.actor_login:
+                raise TemuflowError(422, "TEMUFLOW_QUEUE_REQUIRED")
+            expected = Operation.PUBLISH if command.temuflow.operation == "create" else Operation.UPDATE
+            if command.operation != expected or len(command.channels) != 1:
+                raise TemuflowError(422, "TEMUFLOW_OPERATION_MISMATCH")
+            data = self.temuflow.execute(kid_id=command.kid_id, ean=ean, draft=command.temuflow, job_id=job_id)
+            return ChannelResult(marketplace=Marketplace.TEMU, target="temu", status="success", status_code=202, data=data)
+        except TemuflowError as exc:
+            return ChannelResult(
+                marketplace=Marketplace.TEMU, target="temu", status="failed", status_code=exc.status,
+                error=ErrorContract(code=exc.code, message=exc.code, request_id=request_id, details={"errors": exc.fields}),
+            )
 
     def _pool_reservation_id(self, *, job_id: str | None, target_label: str) -> str:
         if not job_id:

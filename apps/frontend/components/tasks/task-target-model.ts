@@ -7,7 +7,7 @@ export type TaskTarget = {
   error?: { message?: string; [key: string]: unknown };
 };
 
-export type TargetState = "queued" | "running" | "processing" | "submitted" | "success" | "failed" | "unknown" | "skipped";
+export type TargetState = "queued" | "running" | "processing" | "submitted" | "accepted" | "success" | "failed" | "unknown" | "skipped";
 export type TaskTargetRow = { key: string; label: string; state: TargetState; ean: string; target: TaskTarget };
 
 function record(value: unknown): Record<string, unknown> {
@@ -41,6 +41,7 @@ export function buildTaskTargetRows(results: TaskTarget[] = [], targets: string[
     let state: TargetState = "unknown";
     if (["failed", "error", "rejected", "cancelled"].includes(status) || publication === "rejected") state = "failed";
     else if (["skipped", "no_changes"].includes(status)) state = "skipped";
+    else if (publication === "accepted_not_published") state = "accepted";
     else if (publication === "pending") state = "submitted";
     else if (["success", "ok", "applied", "completed"].includes(status)) state = "success";
     else if (["running", "applying"].includes(status)) state = "running";
@@ -72,6 +73,7 @@ export function targetStateLabel(state: TargetState, language: string, operation
     running: ["Sending", "Отправляется", "Wird gesendet"],
     processing: ["Awaiting result", "Ожидает результата", "Ergebnis ausstehend"],
     submitted: ["Submitted for validation", "Отправлено на проверку", "Zur Prüfung gesendet"],
+    accepted: ["Accepted in mock", "Принято в mock", "Im Mock angenommen"],
     success: ["Request completed", "Запрос выполнен", "Anfrage abgeschlossen"],
     failed: ["Error", "Ошибка", "Fehler"],
     unknown: ["Result unavailable", "Результат неизвестен", "Ergebnis unbekannt"],

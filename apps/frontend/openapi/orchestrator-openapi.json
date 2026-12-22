@@ -1540,10 +1540,182 @@
         ],
         "description": "POST /api/v1/orchestrator/marketplace/toggle-by-kid."
       }
+    },
+    "/api/v1/orchestrator/temuflow/categories": {
+      "get": {
+        "summary": "Temuflow Categories",
+        "operationId": "orchestrator_get_api_v1_orchestrator_temuflow_categories",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{1,18}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Temuflow"
+        ],
+        "description": "GET /api/v1/orchestrator/temuflow/categories."
+      }
+    },
+    "/api/v1/orchestrator/temuflow/{kid_id}": {
+      "get": {
+        "summary": "Temuflow Status",
+        "operationId": "orchestrator_get_api_v1_orchestrator_temuflow_kid_id",
+        "parameters": [
+          {
+            "name": "kid_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Kid Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Temuflow"
+        ],
+        "description": "GET /api/v1/orchestrator/temuflow/{kid_id}."
+      }
+    },
+    "/api/v1/orchestrator/temuflow/{kid_id}/jobs": {
+      "post": {
+        "summary": "Create Temuflow Job",
+        "operationId": "orchestrator_post_api_v1_orchestrator_temuflow_kid_id_jobs",
+        "parameters": [
+          {
+            "name": "kid_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Kid Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemuflowJobInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateJobResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Temuflow"
+        ],
+        "description": "POST /api/v1/orchestrator/temuflow/{kid_id}/jobs."
+      }
     }
   },
   "components": {
     "schemas": {
+      "Attribute": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[0-9]{1,18}$",
+            "title": "Key"
+          },
+          "values": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "values"
+        ],
+        "title": "Attribute"
+      },
       "BatchCreateJobItem": {
         "properties": {
           "ean": {
@@ -2361,6 +2533,55 @@
         ],
         "title": "CreateJobRequest"
       },
+      "CreateJobResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "request_id",
+          "status"
+        ],
+        "title": "CreateJobResponse"
+      },
+      "Dimensions": {
+        "properties": {
+          "length": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Length"
+          },
+          "width": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Height"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "length",
+          "width",
+          "height"
+        ],
+        "title": "Dimensions"
+      },
       "ErrorContract": {
         "properties": {
           "code": {
@@ -2388,6 +2609,51 @@
           "request_id"
         ],
         "title": "ErrorContract"
+      },
+      "Fulfillment": {
+        "properties": {
+          "market": {
+            "type": "string",
+            "const": "DE",
+            "title": "Market",
+            "default": "DE"
+          },
+          "handling_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Handling Days"
+          },
+          "transit_min_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Transit Min Days"
+          },
+          "transit_max_days": {
+            "type": "integer",
+            "maximum": 365.0,
+            "minimum": 0.0,
+            "title": "Transit Max Days"
+          },
+          "day_type": {
+            "type": "string",
+            "enum": [
+              "business",
+              "calendar"
+            ],
+            "title": "Day Type"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "handling_days",
+          "transit_min_days",
+          "transit_max_days",
+          "day_type"
+        ],
+        "title": "Fulfillment"
       },
       "HTTPValidationError": {
         "properties": {
@@ -2428,7 +2694,8 @@
           "hood",
           "kaufland",
           "otto",
-          "xljv"
+          "xljv",
+          "temu"
         ],
         "title": "Marketplace"
       },
@@ -2748,6 +3015,16 @@
             "type": "string",
             "title": "Actor Name",
             "default": ""
+          },
+          "temuflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemuflowDraft"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2756,6 +3033,25 @@
           "channels"
         ],
         "title": "OrchestrateRequest"
+      },
+      "Package": {
+        "properties": {
+          "dimensions_mm": {
+            "$ref": "#/components/schemas/Dimensions"
+          },
+          "weight_g": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Weight G"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dimensions_mm",
+          "weight_g"
+        ],
+        "title": "Package"
       },
       "ProductEditorApplyRequest": {
         "properties": {
@@ -3711,6 +4007,247 @@
         ],
         "title": "ReviewRetryReference"
       },
+      "SourcePrice": {
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "maximum": 1000000000000.0,
+            "minimum": 1.0,
+            "title": "Amount Minor"
+          },
+          "currency": {
+            "type": "string",
+            "const": "EUR",
+            "title": "Currency",
+            "default": "EUR"
+          },
+          "type": {
+            "type": "string",
+            "const": "retail",
+            "title": "Type",
+            "default": "retail"
+          },
+          "tax_basis": {
+            "type": "string",
+            "const": "gross",
+            "title": "Tax Basis",
+            "default": "gross"
+          },
+          "vat_rate_bps": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Vat Rate Bps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "amount_minor",
+          "vat_rate_bps"
+        ],
+        "title": "SourcePrice"
+      },
+      "TemuflowDraft": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "set_source_price",
+              "set_stock"
+            ],
+            "title": "Operation"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,18}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Attribute"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attributes"
+          },
+          "images": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Images"
+          },
+          "source_price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourcePrice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fulfillment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Fulfillment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country_of_origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z]{2}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country Of Origin"
+          },
+          "dimensions_mm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Dimensions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight_g": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight G"
+          },
+          "packages": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Package"
+                },
+                "type": "array",
+                "maxItems": 20,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packages"
+          },
+          "variations": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Variation"
+                },
+                "type": "array",
+                "maxItems": 5,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "title": "TemuflowDraft"
+      },
+      "TemuflowJobInput": {
+        "properties": {
+          "submission_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Submission Id"
+          },
+          "ean": {
+            "type": "string",
+            "maxLength": 14,
+            "title": "Ean",
+            "default": ""
+          },
+          "draft": {
+            "$ref": "#/components/schemas/TemuflowDraft"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "submission_id",
+          "draft"
+        ],
+        "title": "TemuflowJobInput"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -3750,6 +4287,29 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "Variation": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "Variation"
       }
     }
   },
@@ -3781,6 +4341,10 @@
     {
       "name": "Marketplace",
       "description": "Marketplace endpoints."
+    },
+    {
+      "name": "Temuflow",
+      "description": "Temuflow endpoints."
     }
   ],
   "x-tagGroups": [
@@ -3793,7 +4357,8 @@
         "Product Editor",
         "Products",
         "Reconciliation",
-        "Marketplace"
+        "Marketplace",
+        "Temuflow"
       ]
     }
   ]
