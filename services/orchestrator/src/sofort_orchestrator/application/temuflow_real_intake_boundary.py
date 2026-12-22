@@ -5,6 +5,7 @@ import hmac
 from dataclasses import dataclass
 from uuid import UUID
 
+from ..infra.temuflow_capability import AutomaticIntakeCapability
 from ..infra.temuflow_client import CommandKeyReadback
 from ..infra.temuflow_system_claim import SystemIntakeClaim
 
@@ -13,8 +14,10 @@ class ProviderIntakePreflightUnavailable(RuntimeError):
     pass
 
 
-def require_provider_automatic_intake_preflight() -> None:
-    """Provider v1.2.0 has no authenticated exact automatic policy attestation."""
+def require_provider_automatic_intake_preflight(capability: AutomaticIntakeCapability | None = None) -> None:
+    """Known provider v1.3.0 can verify binding, but cannot attest positive readiness."""
+    if isinstance(capability, AutomaticIntakeCapability):
+        raise ProviderIntakePreflightUnavailable("TEMUFLOW_AUTOMATIC_INTAKE_NOT_READY")
     raise ProviderIntakePreflightUnavailable("TEMUFLOW_AUTOMATIC_INTAKE_PREFLIGHT_UNAVAILABLE")
 
 

@@ -12,6 +12,10 @@ from uuid import UUID
 import httpx
 
 from .http_client import HttpClient, RetryExhaustedError
+from .temuflow_capability import (
+    CAPABILITY_PATH, AutomaticIntakeCapability, CapabilityUnverified, ExpectedAutomaticIntakeBinding,
+    decode_automatic_intake_capability,
+)
 
 
 class TemuflowError(Exception):
@@ -184,9 +188,22 @@ class RealStageTemuflowReadClient(TemuflowClient):
                 raise TemuflowError(exc.status, "TEMUFLOW_COMMAND_UNVERIFIED") from None
         if key is not None:
             raise TemuflowError(405, "TEMUFLOW_REAL_READ_ONLY")
-        if not _REAL_STAGE_READ_PATH.fullmatch(path):
+        if path != CAPABILITY_PATH and not _REAL_STAGE_READ_PATH.fullmatch(path):
             raise TemuflowError(400, "TEMUFLOW_REAL_READ_PATH_NOT_ALLOWED")
         return super()._request(method, path, request_id)
+
+    def automatic_intake_capability(
+        self, request_id: str, *, expected: ExpectedAutomaticIntakeBinding,
+    ) -> AutomaticIntakeCapability:
+        """Read and verify the pinned provider contract; version 1.3 never opens the send gate."""
+        try:
+            expected.require_enabled()
+            data = self._request("GET", CAPABILITY_PATH, request_id)
+            return decode_automatic_intake_capability(data, expected=expected)
+        except CapabilityUnverified as exc:
+            raise TemuflowError(503, str(exc)) from None
+        except TemuflowError:
+            raise TemuflowError(503, "TEMUFLOW_CAPABILITY_UNVERIFIED") from None
 
     def command_by_idempotency_key(
         self, idempotency_key: str, request_id: str, *, expected_fingerprint: str,

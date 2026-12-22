@@ -24,3 +24,18 @@ token. A 202 is provisional and does not include the stored request fingerprint;
 the exact key lookup must correlate the command ID, original fingerprint and
 known state before marking accepted. Missing, mismatch, network failure or crash
 leaves SEND_STARTED/UNKNOWN locked; no response can authorize another POST.
+
+## v1.3 binding report (negative only)
+
+The local provider commit `3425354` adds the fixed authenticated GET
+`/api/external/v1/capabilities/automatic-intake/`. The unwired stage reader
+can decode it only with an explicitly enabled, trusted server configuration
+of exact provider client, source, seller and policy version. It requires
+products:read and products:write for this future automatic-intake binding;
+a read-only credential may retrieve information but is not this preclaim
+identity. Unknown versions/fields/blockers, missing config, absent scope,
+or mismatched IDs fail closed. OpenAPI 1.3.0 permits only `ready: false`;
+a purported true for 1.3.0 is rejected as malformed. Future positive
+readiness needs an explicitly reviewed positive contract, exact owner
+configuration, no blockers, and separate activation. None is provided
+by this change.
