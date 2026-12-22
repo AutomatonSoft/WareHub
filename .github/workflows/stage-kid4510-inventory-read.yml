@@ -1,4 +1,4 @@
-name: Read Stage inventory for KID 1631
+name: Read Stage inventory for KID 4510
 
 on:
   workflow_dispatch:
@@ -87,7 +87,7 @@ jobs:
               fail("configuration_unavailable")
           connection = http.client.HTTPConnection("services", 8000, timeout=5)
           try:
-              connection.request("GET", "/api/v1/kids/1631/temuflow-inventory-snapshot/",
+              connection.request("GET", "/api/v1/kids/4510/temuflow-inventory-snapshot/",
                                  headers={"X-WareHub-Service-Token": token, "Accept": "application/json"})
               response = connection.getresponse()
               if response.status != 200:
@@ -103,7 +103,7 @@ jobs:
           finally:
               connection.close()
           if (not isinstance(row, dict) or row.get("schema") != "warehub-inventory-v1"
-                  or type(row.get("kid_id")) is not int or row["kid_id"] != 1631):
+                  or type(row.get("kid_id")) is not int or row["kid_id"] != 4510):
               fail("invalid_snapshot")
           if not {"account", "available_quantity"} <= row.keys():
               fail("invalid_snapshot")
