@@ -26,6 +26,8 @@ type CreateProductImageGalleryProps = {
   onDeleteItem?: (itemId: string) => void;
   onMoveItem?: (sourceItemId: string, targetItemId: string) => void;
   onImageError?: (itemId: string) => void;
+  unavailableItemIds?: ReadonlySet<string>;
+  unavailableLabel?: string;
   className?: string;
 };
 
@@ -43,6 +45,8 @@ export function CreateProductImageGallery({
   onDeleteItem,
   onMoveItem,
   onImageError,
+  unavailableItemIds,
+  unavailableLabel,
   className = "",
 }: CreateProductImageGalleryProps) {
   const feedback = useMarketplaceField("images");
@@ -71,7 +75,9 @@ export function CreateProductImageGallery({
       ) : null}
 
       <div className="relative aspect-[4/3] overflow-hidden rounded-[var(--radius-control)] border border-border/70 bg-muted/20">
-        {activeItem ? (
+        {activeItem && unavailableItemIds?.has(activeItem.id) ? (
+          <div className="flex h-full items-center justify-center px-3 text-center text-sm text-muted-foreground">{unavailableLabel}</div>
+        ) : activeItem ? (
           <Image
             src={activeItem.src}
             alt={previewAlt}
@@ -120,7 +126,9 @@ export function CreateProductImageGallery({
                       isActive ? "border-primary ring-2 ring-primary/20" : "border-border/70 hover:border-primary/50",
                     ].join(" ")}
                   >
-                    <Image
+                    {unavailableItemIds?.has(item.id) ? (
+                      <div role="img" aria-label={unavailableLabel} className="flex h-full items-center justify-center text-muted-foreground">—</div>
+                    ) : <Image
                       src={item.src}
                       alt={thumbnailAlt(index)}
                       fill
@@ -129,7 +137,7 @@ export function CreateProductImageGallery({
                       draggable={false}
                       unoptimized
                       onError={() => onImageError?.(item.id)}
-                    />
+                    />}
                   </div>
 
                   {canDelete ? (

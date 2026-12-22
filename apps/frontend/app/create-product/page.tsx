@@ -3,7 +3,7 @@
 import { optedInShopwareStageSite, ShopwareStageWorkbench } from "../../components/product-editor/shopware-stage-workbench";
 
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -1231,6 +1231,8 @@ export default function CreateProductPage() {
   const temuDraftHandle = useRef<TemuV16DraftHandle>(null);
   const [temuCandidate, setTemuCandidate] = useState<{ value: TemuV16Candidate; expires: number } | null>(null);
   const [selectedTemu, setSelectedTemu] = useState(false);
+  const [temuChooserObservation, setTemuChooserObservation] = useState(0);
+  const onVerifiedTemuChooser = useCallback(() => setTemuChooserObservation(count => count + 1), []);
   useEffect(() => {
     if (!isPublishSitesDialogOpen || activeTab !== "jv") return;
     const draft = temuDraftHandle.current?.capture();
@@ -1243,7 +1245,7 @@ export default function CreateProductPage() {
       timer = setTimeout(() => setTemuCandidate(null), 30_000);
     }).catch(() => { /* Keep disabled on an unverified response. */ });
     return () => { stop.abort(); clearTimeout(timer); };
-  }, [isPublishSitesDialogOpen, activeTab]);
+  }, [isPublishSitesDialogOpen, activeTab, temuChooserObservation]);
   const [selectedPublishSiteIds, setSelectedPublishSiteIds] = useState<Set<string>>(new Set());
   const [publishingBatch, setPublishingBatch] = useState(false);
   const publishingBatchRef = useRef(false);
@@ -2971,8 +2973,6 @@ export default function CreateProductPage() {
 
   const requestedKidId = Number(searchParams.get("kid"));
   const temuflowKidId = controller.kidContext?.kidId === requestedKidId ? requestedKidId : null;
-  const temuSource = controller.sourceSnapshot?.ean === controller.kidContext?.mainEanJv
-    && controller.sourceSnapshot?.siteKey.startsWith("JV") ? controller.sourceSnapshot : null;
 
   return (
     <AppShell
@@ -3042,9 +3042,9 @@ export default function CreateProductPage() {
         </div>
 
         <div hidden={activeTab !== "temu_jv"}>
-          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"} draftHandle={temuDraftHandle}
-            source={{ title: temuSource?.productName ?? "", description: temuSource?.description ?? "",
-              images: temuSource?.imageUrls ?? [] }} />
+          <TemuJvCreatePanel key={temuflowKidId ?? "no-kid"} kidId={temuflowKidId} active={activeTab === "temu_jv"}
+            chooserOpen={isPublishSitesDialogOpen && activeTab === "jv"}
+            onVerifiedChooser={onVerifiedTemuChooser} draftHandle={temuDraftHandle} />
         </div>
         <PublishSitesDialog
           open={isPublishSitesDialogOpen}
