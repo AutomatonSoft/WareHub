@@ -25,3 +25,22 @@ class TemuflowInventoryAPIView(APIView):
             "recorded_quantity": quantity,
             "available_quantity": quantity,
         })
+
+
+class TemuflowInventorySnapshotAPIView(APIView):
+    """Single SELECT across the inventory tables: no cross-statement drift."""
+
+    permission_classes = [TemuflowServicePermission]
+    _EAN_FIELDS = ("temu", "main_ean_jv", "main_ean_xl", "jv", "xl")
+
+    def get(self, request, pk):
+        ean_fields = [f"ean__{name}" for name in self._EAN_FIELDS]
+        row = get_object_or_404(
+            Kid.objects.values("pk", "product_attributes__quantity", *ean_fields), pk=pk,
+        )
+        return Response({
+            "schema": "warehub-inventory-v1",
+            "kid_id": row["pk"],
+            "eans": sorted({row[name].strip() for name in ean_fields if row[name] and row[name].strip()}),
+            "available_quantity": row["product_attributes__quantity"],
+        }, headers={"Cache-Control": "no-store"})
