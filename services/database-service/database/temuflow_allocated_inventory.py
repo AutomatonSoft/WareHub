@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 
 from .ean_ownership import normalized_ean
 from .models import EANPool, Ean, Kid, ProductAttributes, TemuEanAllocation
-from .temuflow_ean_allocation import _assert_pool_ownership, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin
+from .temuflow_ean_allocation import _assert_pool_ownership, _has_catalog_or_usage_alias, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin
 from .temuflow_views import TemuflowServicePermission
 
 
@@ -46,6 +46,8 @@ class TemuAllocatedInventoryAPIView(APIView):
         if not _target_is_distinct(row, canonical_gtin(proof.temu_ean)):
             raise ValueError("Target is no longer distinct")
         _assert_pool_ownership(proof.temu_ean, kid_id=kid)
+        if _has_catalog_or_usage_alias(proof.temu_ean):
+            raise ValueError("Allocated TEMU identity has a legacy catalogue conflict")
         return Response({
             "schema": "warehub-temu-inventory-v2", "kid_id": kid, "account": "JV",
             "available_quantity": attrs.quantity, "eans": sorted({proof.source_ean, proof.temu_ean}),

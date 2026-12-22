@@ -61,7 +61,7 @@ from .ftp_upload import (
 from .permissions import SessionRolePermission
 from .remote_images import MAX_REMOTE_BATCH_BYTES, MAX_REMOTE_IMAGES, RemoteImageError, download_remote_image
 from .marketplace_ean_mapping_service import MarketplaceEanMappingError, confirm_marketplace_ean_mapping
-from .ean_ownership import EanOwnershipConflict, assert_ean_available, assert_temu_ean_available, unassigned_pool_items
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, assert_temu_ean_available, protect_catalog_eans, unassigned_pool_items
 from .marketplace_deactivate_service import MarketplaceKidConflict
 from .serializers import (
     EANPoolImportSerializer,
@@ -2806,22 +2806,21 @@ class EANPoolMarkUsedAPIView(APIView):
         if pool is None:
             return Response({"detail": "EAN не найден в пуле."}, status=status.HTTP_404_NOT_FOUND)
 
-        assert_temu_ean_available(pool.ean)
-        usage, _ = EANUsage.objects.update_or_create(
-            ean=pool,
-            site=site,
-            site_key=site_key,
-            defaults={
-                "local_product_id": local_product_id,
-                "source_product_id": source_product_id,
-            },
-        )
+        with protect_catalog_eans(pool.ean):
+            usage, _ = EANUsage.objects.update_or_create(
+                ean=pool,
+                site=site,
+                site_key=site_key,
+                defaults={
+                    "local_product_id": local_product_id,
+                    "source_product_id": source_product_id,
+                },
+            )
 
-        pool.status = "used"
-        if pool.used_at is None:
-            pool.used_at = timezone.now()
-        pool.save(update_fields=["status", "used_at", "updated_at"])
-
+            pool.status = "used"
+            if pool.used_at is None:
+                pool.used_at = timezone.now()
+            pool.save(update_fields=["status", "used_at", "updated_at"])
         return Response(
             {
                 "pool": EANPoolSerializer(pool).data,

@@ -54,3 +54,17 @@ Rollout separately requires review/applying 0055, existing durable store
 verification, scoped Stage configuration, eligible exact real product data
 and provider 1.6 readiness. No credentials, flags, live verification,
 allocation, receipt, or provider request were used to prepare this change.
+
+## Barcode rollout interlock
+
+Keep allocation and sender disabled. Apply additive migration 0055 before
+starting any build with the new guards. Drain all older database-service
+instances and outstanding JV/XL/Shopware writer jobs; start only new
+guarded code before enabling the first exact Stage allocation. Do not
+allow old processes or direct database import/update utilities to coexist
+with allocation: the shared PostgreSQL lock is an application protocol,
+not a generic database trigger. Verify the PostgreSQL row/GTIN lock order,
+both concurrent winners, historic imported-product/EANUsage aliases, and
+catalogue query cost before any flag is changed. Rollback must first
+disable intake and sending and drain active work; do not restore
+unguarded writers while a durable paired allocation exists.

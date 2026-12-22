@@ -2,11 +2,14 @@
 import os
 
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Trim
 from django.utils import timezone
 
 from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, serialize_ean_ownership, unassigned_pool_items
-from .models import EANPool, Ean, EanStatus, Kid, ProductAttributes, TemuEanAllocation
+from catalog_core.models import ImportedProduct
+
+from .models import EANPool, EANUsage, Ean, EanStatus, IdempotencyRecord, Kid, ProductAttributes, TemuEanAllocation
 
 
 class _PoolAliasCommitted(ValueError):
@@ -20,6 +23,19 @@ def _target_is_distinct(row, target):
 
 def _assert_pool_ownership(value, *, kid_id=None):
     assert_ean_available(value, kid_id=kid_id, all_gtin_aliases=True)
+
+
+def _has_catalog_or_usage_alias(value):
+    aliases = gtin_aliases(value)
+    # Check both barcode columns, including historical untrimmed entries.
+    catalog = ImportedProduct.all_objects.annotate(
+        barcode=Trim("ean"), source_barcode=Trim("source_ean_field"),
+    ).filter(Q(barcode__in=aliases) | Q(source_barcode__in=aliases))
+    usage = EANUsage.objects.annotate(barcode=Trim("ean__ean")).filter(barcode__in=aliases)
+    shopware = IdempotencyRecord.objects.filter(
+        scope="shopware.stage.jv.inactive.scalar.once", idem_key=f"ean:{canonical_gtin(value)}",
+    )
+    return catalog.exists() or usage.exists() or shopware.exists()
 
 
 @transaction.atomic
@@ -49,6 +65,8 @@ def allocate_warehub_temu_gtin(*, kid_id, source_ean):
                 or pool.status not in ("reserved", "used") or not _target_is_distinct(row, canonical_gtin(pool.ean))):
             raise ValueError("Existing TEMU allocation no longer matches the exact source")
         _assert_pool_ownership(existing.temu_ean, kid_id=kid_id)
+        if _has_catalog_or_usage_alias(existing.temu_ean):
+            raise ValueError("Allocated TEMU identity has a legacy catalogue conflict")
         return existing
     if str(row.temu or "").strip() or EanStatus.objects.select_for_update().filter(ean_id=kid_id, temu=True).exists():
         raise ValueError("Existing TEMU identity requires independent reconciliation")
@@ -67,7 +85,7 @@ def allocate_warehub_temu_gtin(*, kid_id, source_ean):
                 _assert_pool_ownership(item.ean)
                 # A generic reservation may win the same slot without an Ean
                 # row yet. Observe it without locking sibling pool rows.
-                if (EANPool.objects.annotate(bare_ean=Trim("ean")).filter(bare_ean__in=gtin_aliases(item.ean))
+                if (_has_catalog_or_usage_alias(item.ean) or EANPool.objects.annotate(bare_ean=Trim("ean")).filter(bare_ean__in=gtin_aliases(item.ean))
                         .exclude(pk=item.pk).exclude(status="free").exists()):
                     raise _PoolAliasCommitted
                 item.status, item.reserved_by, item.reserved_at = "reserved", reservation, timezone.now()

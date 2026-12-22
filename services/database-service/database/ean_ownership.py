@@ -69,6 +69,20 @@ def assert_temu_ean_available(value, *, kid_id=None, using='default'):
         raise EanOwnershipConflict(value, owner['kid_id'], owner['kid__kid_number'])
 
 
+@contextmanager
+def protect_catalog_eans(*values, using='default'):
+    """Hold only valid GTIN slots; legacy sharing remains allowed outside TEMU."""
+    barcodes = {normalized_ean(value) for value in values if isinstance(value, str)}
+    barcodes = {value for value in barcodes if canonical_gtin(value) is not None}
+    if not barcodes:
+        yield
+        return
+    with serialize_ean_ownership(barcodes, using):
+        for value in sorted(barcodes):
+            assert_temu_ean_available(value, using=using)
+        yield
+
+
 def exclude_temu_allocated_pool_items(queryset):
     from .models import TemuEanAllocation
 

@@ -209,6 +209,7 @@ def verified_scalar_readback(expected: dict, actual: object, *, visibility_total
 def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: str, approved_recipe_digest: str, storefront_keys: tuple[str, ...]):
     from datetime import UTC, datetime
     from django.db import IntegrityError, transaction
+    from database.ean_ownership import EanOwnershipConflict, protect_catalog_eans
     from database.models import IdempotencyRecord
 
     if not transaction.get_autocommit():
@@ -216,13 +217,15 @@ def _reserve(pilot: LocalizedPilot, payload: bytes, *, approved_policy_digest: s
     evidence = hashlib.sha256(payload).hexdigest()
     keys = (f"product:{pilot.product_id}", f"article:{pilot.article.casefold()}", f"ean:{pilot.ean.zfill(14)}")
     try:
-        with transaction.atomic(durable=True):
+        with transaction.atomic(durable=True), protect_catalog_eans(pilot.ean):
             return tuple(IdempotencyRecord.objects.create(
                 scope="shopware.stage.jv.inactive.scalar.once", idem_key=key, request_hash=evidence,
                 state="processing", expires_at=datetime(9999, 1, 1, tzinfo=UTC),
                 response_payload={"owner_policy_digest": approved_policy_digest, "owner_recipe_digest": approved_recipe_digest,
                                   "storefront_keys": list(storefront_keys)},
             ) for key in sorted(keys))
+    except EanOwnershipConflict:
+        raise StageReadError("shopware_inactive_scalar_ean_reserved_for_temu") from None
     except IntegrityError:
         raise StageReadError("shopware_inactive_scalar_create_already_claimed") from None
 
