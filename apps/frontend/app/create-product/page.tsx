@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { buttonVariants } from "../../components/ui/button";
+import { TemuflowProduct } from "../../components/inventory/sofort-list/temuflow-product";
 import { getSofortListReturnHref } from "../../components/inventory/sofort-list/sofort-list-navigation";
 
 import { AppShell } from "../../components/layout/app-shell";
@@ -1219,6 +1220,7 @@ export default function CreateProductPage() {
   const searchParams = useSearchParams();
   const sofortListReturnHref = getSofortListReturnHref(searchParams.get("returnTo"));
   const { showToast } = useToast();
+  const [openTemuflowKid, setOpenTemuflowKid] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<CreateProductTab>("jv");
   const [isPublishSitesDialogOpen, setIsPublishSitesDialogOpen] = useState(false);
   const [selectedPublishSiteIds, setSelectedPublishSiteIds] = useState<Set<string>>(new Set());
@@ -2918,6 +2920,9 @@ export default function CreateProductPage() {
     }
   }
 
+  const requestedKidId = Number(searchParams.get("kid"));
+  const temuflowKidId = controller.kidContext?.kidId === requestedKidId ? requestedKidId : null;
+
   return (
     <AppShell
       title={t.createProduct}
@@ -2928,6 +2933,13 @@ export default function CreateProductPage() {
           {t.back}: {t.navSofortList}
         </Link>
       </div>
+      {temuflowKidId ? (
+        <details key={temuflowKidId} className="mb-4 rounded-[var(--radius-card)] border border-border/70 bg-card p-4"
+          onToggle={event => setOpenTemuflowKid(event.currentTarget.open ? temuflowKidId : null)}>
+          <summary className="cursor-pointer font-medium">TEMUFLOW · Mock</summary>
+          {openTemuflowKid === temuflowKidId && <TemuflowProduct kidId={temuflowKidId} />}
+        </details>
+      ) : null}
       <MarketplaceFormFeedback failure={feedback.failure} clear={feedback.clear}>
       <div className="rounded-[var(--radius-card)] border border-border/70 bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

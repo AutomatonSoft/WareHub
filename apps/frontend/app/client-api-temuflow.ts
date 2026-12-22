@@ -3,9 +3,16 @@ import { authorizedFetch } from "./client-api-shared";
 const base = "/api/v1/orchestrator/temuflow";
 
 export type TemuflowOperation = "create" | "update" | "set_source_price" | "set_stock";
+export type TemuflowFulfillment = {
+  market: "DE";
+  handling_days: number;
+  transit_min_days: number;
+  transit_max_days: number;
+  day_type: "business" | "calendar";
+};
 export type TemuflowSnapshot = {
   inventory: { kid_id: number; eans: string[]; recorded_quantity: number | null; available_quantity: number | null };
-  publication: { state: string; version?: number; revision?: number; blockers?: string[]; error?: string };
+  publication: { state: string; fulfillment?: TemuflowFulfillment | null; version?: number; revision?: number; blockers?: string[]; error?: string };
 };
 type TemuflowJob = {
   job_id: string;
@@ -21,8 +28,9 @@ async function request<Result>(path: string, init?: RequestInit): Promise<Result
   const response = await authorizedFetch(path, init);
   const data = await response.json();
   if (!response.ok) {
-    if (Array.isArray(data.detail)) {
-      throw new Error(data.detail.map((entry: { loc: string[]; msg: string }) => `${entry.loc.slice(1).join(".")}: ${entry.msg}`).join("; "));
+    const errors = data.details?.errors ?? data.detail;
+    if (Array.isArray(errors)) {
+      throw new Error(errors.map((entry: { loc: string[]; msg: string }) => `${entry.loc.slice(1).join(".")}: ${entry.msg}`).join("; "));
     }
     throw new Error(typeof data.detail === "string" ? data.detail : (data.code || `HTTP ${response.status}`));
   }

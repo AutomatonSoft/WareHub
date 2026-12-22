@@ -4,7 +4,7 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
 
 
 TemuflowOperation = Literal["create", "update", "set_source_price", "set_stock"]
@@ -161,6 +161,11 @@ def operation_payload(draft: TemuflowDraft, *, product_id: str, revision: int, e
 
 def publication_status(product: dict) -> dict:
     publication = product.get("publication") or {}
+    payload = product.get("payload")
+    try:
+        fulfillment = Fulfillment.model_validate(payload.get("fulfillment")).model_dump() if isinstance(payload, dict) else None
+    except ValidationError:
+        fulfillment = None
     preparation = publication.get("preparation") or {}
     review = publication.get("manual_review") or {}
     if publication.get("mock") is True or publication.get("temu_request") == "MOCK_ONLY" or publication.get("create_readback") == "MOCK_VERIFIED":
@@ -178,6 +183,7 @@ def publication_status(product: dict) -> dict:
     return {
         "state": state,
         "preparation": preparation.get("state"),
+        "fulfillment": fulfillment,
         "blockers": preparation.get("blockers") or [],
         "version": product.get("version"),
         "revision": product.get("revision"),

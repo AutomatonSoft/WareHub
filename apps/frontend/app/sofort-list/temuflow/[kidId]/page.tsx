@@ -13,7 +13,7 @@ export default async function TemuflowPage({ params }: { params: Promise<{ kidId
         <Link href="/sofort-list" className="underline">Back to Sofort list</Link>
         <h1 className="mt-2 font-semibold">TEMUFLOW · kid_id {parsed}</h1>
       </header>
-      <TemuflowProduct kidId={parsed} />
+      <TemuflowProduct key={parsed} kidId={parsed} />
     </AppShell>
   );
 }

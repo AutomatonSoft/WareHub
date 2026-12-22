@@ -156,6 +156,8 @@ def create_temuflow_job(
     )
     existing = job_store.get_job(job_id=job_id)
     if existing is None:
+        if body.draft.operation == "create" and body.draft.fulfillment is None:
+            raise HTTPException(422, detail="TEMUFLOW_FULFILLMENT_REQUIRED")
         if not _try_consume_job_intake_slots([JobPriority.NORMAL]):
             raise HTTPException(429, detail="TEMUFLOW_QUEUE_RATE_LIMITED")
         try:

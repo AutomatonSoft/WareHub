@@ -124,7 +124,10 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
         writes.append(body)
         response = {"command_id": str(uuid4()), "version": revision, "revision": revision, "external_product_id": PRODUCT_ID}
         commands[key] = (body, match, response)
-        product = {**response, "listing_state": "unknown", "publication": {"preparation": {"state": "NOT_PREPARED"}}}
+        persisted = {} if product is None else product["payload"].copy()
+        persisted.update(body.get("product") or body.get("changes") or {})
+        product = {**response, "listing_state": "unknown", "payload": persisted,
+                   "publication": {"preparation": {"state": "NOT_PREPARED"}}}
         if drop_response:
             drop_response = False
             raise httpx.ReadTimeout("mock lost response", request=request)
@@ -163,9 +166,22 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
                 with suppress(asyncio.CancelledError):
                     await worker
 
+        base_create = {"operation": "create", "title": "Test"}
+        fulfillment = {"market": "DE", "handling_days": 0, "transit_min_days": 2,
+                       "transit_max_days": 4, "day_type": "calendar"}
+        missing = api.post(f"{ROUTE}/jobs", headers=ACTOR,
+                           json={"submission_id": str(uuid4()), "ean": EAN, "draft": base_create})
+        assert missing.status_code == 422 and missing.json()["detail"] == "TEMUFLOW_FULFILLMENT_REQUIRED"
+        for invalid in ({**fulfillment, "handling_days": 366}, {**fulfillment, "handling_days": 1.5},
+                        {**fulfillment, "transit_min_days": 5}, {**fulfillment, "day_type": ""}):
+            response = api.post(f"{ROUTE}/jobs", headers=ACTOR, json={
+                "submission_id": str(uuid4()), "ean": EAN, "draft": {**base_create, "fulfillment": invalid}})
+            assert response.status_code == 422
+        assert writes == []
+        revised_fulfillment = {**fulfillment, "day_type": "business"}
         jobs = [
-            {"ean": EAN, "draft": {"operation": "create", "title": "Test"}},
-            {"draft": {"operation": "update", "description": None}},
+            {"ean": EAN, "draft": {**base_create, "fulfillment": fulfillment}},
+            {"draft": {"operation": "update", "description": None, "fulfillment": revised_fulfillment}},
             {"draft": {"operation": "set_source_price", "source_price": {"amount_minor": 999, "vat_rate_bps": 1900}}},
             {"draft": {"operation": "set_stock"}},
         ]
@@ -182,7 +198,9 @@ def test_job_queue_and_temuflow_contract_in_mock(tmp_path, monkeypatch):
             assert job.result.results[0].data["command_id"]
 
         assert [item["revision"] for item in writes] == [1, 2, 3, 4]
-        assert writes[1]["changes"] == {"description": None}
+        assert writes[0]["product"]["fulfillment"] == fulfillment
+        assert writes[1]["changes"] == {"description": None, "fulfillment": revised_fulfillment}
+        assert api.get(ROUTE, headers=ACTOR).json()["publication"]["fulfillment"] == revised_fulfillment
         assert writes[0]["product"]["variants"][0]["available_quantity"] == 5
         assert writes[3]["available_quantity"] == 5
         queued = api.post(f"{ROUTE}/stock-change", json=stock_event, headers=stock_headers)

@@ -391,11 +391,17 @@ async def request_logging_middleware(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     request_id = getattr(request.state, "request_id", request.headers.get("X-Request-Id") or str(uuid.uuid4()))
+    errors = exc.errors()
+    for error in errors:
+        context = error.get("ctx")
+        if isinstance(context, dict) and isinstance(context.get("error"), Exception):
+            # Pydantic attaches the validator exception itself to the context.
+            error["ctx"] = {**context, "error": str(context["error"])}
     payload = ErrorContract(
         code="orchestrator_request_validation_failed",
         message="Request body validation failed",
         request_id=request_id,
-        details={"errors": exc.errors()},
+        details={"errors": errors},
     ).model_dump()
     return JSONResponse(status_code=422, content=payload, headers={"X-Request-Id": request_id})
 

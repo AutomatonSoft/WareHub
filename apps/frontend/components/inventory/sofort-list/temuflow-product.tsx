@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   enqueueTemuflowProduct, loadTemuflowJob, loadTemuflowProduct,
-  type TemuflowOperation, type TemuflowSnapshot,
+  type TemuflowFulfillment, type TemuflowOperation, type TemuflowSnapshot,
 } from "../../../app/client-api-temuflow";
 import { Button } from "../../ui/button";
 
@@ -29,6 +29,27 @@ const states: Record<string, string> = {
   unknown: "Publication not confirmed",
 };
 
+const deliveryDayFields = [
+  ["handling_days", "Days before dispatch"],
+  ["transit_min_days", "Minimum transit days"],
+  ["transit_max_days", "Maximum transit days"],
+] as const;
+const emptyDelivery = { handling_days: "", transit_min_days: "", transit_max_days: "", day_type: "" };
+
+function parseDelivery(fields: typeof emptyDelivery): TemuflowFulfillment {
+  const days = deliveryDayFields.map(([key]) => {
+    const raw = fields[key];
+    if (!/^\d{1,3}$/.test(raw) || Number(raw) > 365) {
+      throw new Error("Enter whole delivery days between 0 and 365.");
+    }
+    return Number(raw);
+  });
+  const [handling_days, transit_min_days, transit_max_days] = days;
+  if (transit_min_days > transit_max_days) throw new Error("Minimum transit days cannot exceed maximum.");
+  if (fields.day_type !== "business" && fields.day_type !== "calendar") throw new Error("Select working or calendar days.");
+  return { market: "DE", handling_days, transit_min_days, transit_max_days, day_type: fields.day_type };
+}
+
 export function TemuflowProduct({ kidId }: { kidId: number }) {
   const [snapshot, setSnapshot] = useState<TemuflowSnapshot>();
   const [statusError, setStatusError] = useState("");
@@ -37,6 +58,9 @@ export function TemuflowProduct({ kidId }: { kidId: number }) {
   const [busy, setBusy] = useState(false);
   const [operation, setOperation] = useState<TemuflowOperation>("create");
   const [ean, setEan] = useState("");
+  const [delivery, setDelivery] = useState(emptyDelivery);
+  const [editDelivery, setEditDelivery] = useState(false);
+  const showDelivery = operation === "create" || (operation === "update" && editDelivery);
   const [fields, setFields] = useState(JSON.stringify(templates.create, null, 2));
   const submission = useRef<{ contents: string; id: string } | null>(null);
 
@@ -101,7 +125,8 @@ export function TemuflowProduct({ kidId }: { kidId: number }) {
     try {
       const values: unknown = JSON.parse(fields);
       if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Enter a JSON object.");
-      const draft = { ...values, operation };
+      if ("fulfillment" in values) throw new Error("Enter the delivery terms in the dedicated delivery fields, not in JSON.");
+      const draft = { ...values, operation, ...(showDelivery ? { fulfillment: parseDelivery(delivery) } : {}) };
       const selectedEan = operation === "create" ? ean : "";
       const contents = JSON.stringify({ draft, selectedEan });
       if (submission.current?.contents !== contents) submission.current = { contents, id: crypto.randomUUID() };
@@ -145,6 +170,39 @@ export function TemuflowProduct({ kidId }: { kidId: number }) {
             {snapshot?.inventory.eans.map(value => <option key={value}>{value}</option>)}
           </select>
         </label>}
+        {operation === "update" && <label className="block">
+          <input type="checkbox" className="mr-2" checked={editDelivery} disabled={busy}
+            onChange={event => {
+              const enabled = event.target.checked;
+              const stored = snapshot?.publication.fulfillment;
+              if (enabled) setDelivery(stored ? {
+                handling_days: String(stored.handling_days),
+                transit_min_days: String(stored.transit_min_days),
+                transit_max_days: String(stored.transit_max_days),
+                day_type: stored.day_type,
+              } : emptyDelivery);
+              setEditDelivery(enabled);
+            }} />Change delivery terms
+        </label>}
+        {showDelivery && <fieldset className="space-y-2 rounded border p-3" disabled={busy}>
+          <legend className="px-1 font-medium">Temu delivery terms · Germany</legend>
+          <p className="text-xs text-muted-foreground">Use the terms for this product. The marketplace must support the selected terms before publication.</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {deliveryDayFields.map(([key, label]) => <label key={key} className="block">
+              {label}
+              <input type="number" min={0} max={365} step={1} required className="block w-full rounded border p-2"
+                name={key} value={delivery[key]} onChange={event => setDelivery({ ...delivery, [key]: event.target.value })} />
+            </label>)}
+            <label className="block">Day type
+              <select className="block w-full rounded border p-2" name="day_type" required value={delivery.day_type}
+                onChange={event => setDelivery({ ...delivery, day_type: event.target.value })}>
+                <option value="">Select day type</option>
+                <option value="business">Working days</option>
+                <option value="calendar">Calendar days</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>}
         {operation !== "set_stock" && <label className="block">Product data (JSON)
           <textarea className="block w-full rounded border p-3 font-mono" rows={12} value={fields} readOnly={busy}
             spellCheck={false} onChange={event => setFields(event.target.value)} />
