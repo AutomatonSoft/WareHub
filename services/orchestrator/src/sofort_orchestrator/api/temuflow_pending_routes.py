@@ -11,8 +11,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import Field
 
+from ..application.temuflow_intake_entitlement import allows_jv_intake
 from ..application.temuflow_pending_admission import PendingIntakeAdmission, PendingIntakePolicy
-from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft
+from ..domain.temuflow import ContractModel, SplitFulfillment, TemuflowDraft, stock_only_warehub_intake, valid_gtin
 from ..infra.http_client import HttpClient, RetryExhaustedError
 from ..infra.settings import settings
 from ..infra.temuflow_warehub_identity import IdentityUnavailable, revalidate_stage_actor
@@ -79,6 +80,8 @@ def _inventory(http: HttpClient, kid: int) -> dict:
 @router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake", include_in_schema=False)
 def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request, response: Response):
     policy = _read_configured_policy()
+    if settings.temuflow_v16_kid_id:
+        raise HTTPException(503, "TEMUFLOW_V16_REQUIRED")
     if not isinstance(body.draft.fulfillment, SplitFulfillment):
         raise HTTPException(422, "TEMUFLOW_SPLIT_FULFILLMENT_REQUIRED")
     http = HttpClient(4, 0)
@@ -105,6 +108,85 @@ def submit_local_pending_intent(kid_id: int, body: PendingBody, request: Request
                 raise HTTPException(422, "TEMUFLOW_PENDING_INPUT_INVALID") from None
         response.headers["Cache-Control"] = "no-store"
         return {"local_source_revision": pending.source_revision}
+    except (IdentityUnavailable, sqlite3.Error):
+        raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
+    finally:
+        http.close()
+
+
+class PendingV16Body(ContractModel):
+    source_ean: str = Field(pattern=r"^[0-9]{13}$")
+    draft: TemuflowDraft
+
+
+def allocated_inventory(http: HttpClient, kid: int, *, source_ean: str | None = None) -> dict:
+    url = f"http://services:8000/internal/temuflow/jv/kids/{kid}/allocated-inventory/"
+    headers = {"X-WareHub-Service-Token": settings.service_auth_token,
+               "X-WareHub-TEMUFlow-Eligibility-Token": settings.temuflow_jv_eligibility_token,
+               "Accept": "application/json"}
+    try:
+        response = http.request("GET" if source_ean is None else "POST", url, headers=headers,
+                                **({"json": {"source_ean": source_ean}} if source_ean is not None else {}),
+                                timeout_seconds=5, retries=0)
+        if (response.status_code != 200 or response.headers.get("cache-control") != "no-store"
+                or response.headers.get("content-type", "").partition(";")[0] != "application/json"):
+            raise IdentityUnavailable
+        data = response.json()
+        if not isinstance(data, dict) or data.get("schema") != "warehub-temu-inventory-v2":
+            raise IdentityUnavailable
+        return data
+    except (httpx.HTTPError, RetryExhaustedError, ValueError):
+        raise IdentityUnavailable from None
+
+
+@router.post("/api/v1/orchestrator/temuflow/{kid_id}/pending-intake-v1-6", include_in_schema=False)
+def submit_allocated_pending_intent(kid_id: int, body: PendingV16Body, request: Request, response: Response):
+    policy = _read_configured_policy()
+    if (not settings.temuflow_jv_eligibility_token or type(kid_id) is not int or not 0 < kid_id < 2**63
+            or settings.temuflow_v16_kid_id != str(kid_id)):
+        raise HTTPException(503, "TEMUFLOW_V16_KID_NOT_ENABLED")
+    try:
+        draft = stock_only_warehub_intake(body.draft)
+    except ValueError:
+        raise HTTPException(422, "TEMUFLOW_PENDING_INPUT_INVALID") from None
+    if (draft.operation != "create" or not isinstance(draft.fulfillment, SplitFulfillment)
+            or not all((draft.source_price, draft.category_id, draft.images, draft.description, draft.packages,
+                        draft.country_of_origin, draft.variations)) or not valid_gtin(body.source_ean)):
+        raise HTTPException(422, "TEMUFLOW_V16_DRAFT_INCOMPLETE")
+    http = HttpClient(5, 0)
+    try:
+        authorizations = request.headers.getlist("authorization")
+        if len(authorizations) != 1:
+            raise PermissionError
+        actor = revalidate_stage_actor(http, authorizations[0], app_env=policy.app_env)
+        if not allows_jv_intake(actor, seller=policy.seller, source=policy.source, account=policy.account):
+            raise PermissionError
+        # Pending admission checks the verified employee/policy before the private alloc callback.
+        snapshot = {}
+        def read_allocated(kid: int) -> dict:
+            snapshot.update(allocated_inventory(http, kid, source_ean=body.source_ean))
+            return snapshot
+
+        admission = PendingIntakeAdmission(policy=policy, read_authoritative_inventory=read_allocated)
+        try:
+            conn = _open_existing_store(Path(settings.temuflow_pending_store_path))
+        except (OSError, ValueError, sqlite3.Error):
+            raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
+        with closing(conn):
+            existing = conn.execute(
+                "SELECT 1 FROM temuflow_system_intake WHERE seller=? AND kid=?",
+                (policy.seller, kid_id),
+            ).fetchone()
+            if existing:
+                raise HTTPException(409, "TEMUFLOW_INTAKE_ALREADY_CLAIMED")
+            pending = admission.admit(conn, actor=actor, kid=kid_id, selected_ean=body.source_ean,
+                                      draft_input=draft.model_dump(exclude_unset=True))
+        response.headers["Cache-Control"] = "no-store"
+        return {"local_source_revision": pending.source_revision, "temu_ean": snapshot["allocation"]["temu_ean"]}
+    except PermissionError:
+        raise HTTPException(403, "TEMUFLOW_INTAKE_NOT_AUTHORIZED") from None
+    except ValueError:
+        raise HTTPException(422, "TEMUFLOW_PENDING_INPUT_INVALID") from None
     except (IdentityUnavailable, sqlite3.Error):
         raise HTTPException(503, "TEMUFLOW_PENDING_UNAVAILABLE") from None
     finally:

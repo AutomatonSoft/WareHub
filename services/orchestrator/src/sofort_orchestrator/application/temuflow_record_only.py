@@ -49,7 +49,7 @@ def _record_only_request(claim: SystemIntakeClaim, *, contract_version: str = "1
         "Content-Type": "application/json", "If-Match": '"0"', "X-WareHub-Record-Only": "true",
         "X-Request-Id": request_id, "Idempotency-Key": claim.idempotency_key,
     }
-    if contract_version == "1.5.0":
+    if contract_version != "1.4.0":
         headers["X-WareHub-Contract-Version"] = contract_version
     return f"/products/{external_id}/operations/", headers
 
@@ -80,7 +80,7 @@ class RecordOnlyIntake:
             or (method == "POST" and isinstance(body, bytes)
                 and headers.get("X-WareHub-Record-Only") == "true"
                 and headers.get("X-WareHub-Contract-Version") == (
-                    "1.5.0" if self._binding.contract_version == "1.5.0" else None
+                    self._binding.contract_version if self._binding.contract_version != "1.4.0" else None
                 )
                 and re.fullmatch(r"/products/[A-Za-z0-9._-]{1,64}:kid:[1-9][0-9]{0,18}/operations/", path))
         ):
@@ -134,6 +134,8 @@ class RecordOnlyIntake:
         authorize_send: Callable[[], bool],
     ):
         """Trusted inputs only: caller supplies a recomputed digest and previously prepared intent."""
+        if self._binding.contract_version != "1.6.0":
+            raise TemuflowError(409, "TEMUFLOW_LEGACY_RECORD_ONLY_READBACK_ONLY")
         evidence = self.evidence()
         # A configured accepted target never opens a POST gate, even if both bits say true.
         if not evidence.intake_ready or evidence.ready or evidence.target is not None:

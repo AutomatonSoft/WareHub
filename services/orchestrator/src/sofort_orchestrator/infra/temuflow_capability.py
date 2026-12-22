@@ -83,7 +83,10 @@ def decode_automatic_intake_capability(
 
 EVIDENCE_PATH = "/capabilities/automatic-intake/evidence/"
 EVIDENCE_V15_PATH = "/capabilities/automatic-intake/evidence-v1-5/"
-RECORD_ONLY_EVIDENCE_PATHS = {"1.4.0": EVIDENCE_PATH, "1.5.0": EVIDENCE_V15_PATH}
+RECORD_ONLY_EVIDENCE_PATHS = {
+    "1.4.0": EVIDENCE_PATH, "1.5.0": EVIDENCE_V15_PATH,
+    "1.6.0": "/capabilities/automatic-intake/evidence-v1-6/",
+}
 _EVIDENCE_FIELDS = _FIELDS | {"intake_ready", "target", "evidence_id"}
 _TARGET_FIELDS = {"external_product_id", "work_item_id", "source_revision", "ean", "category_id"}
 
@@ -162,6 +165,8 @@ def decode_record_only_evidence(payload: object, *, expected: RecordOnlyBinding)
             raise invalid()
         target = AcceptedTarget(**target)
     evidence_id = payload["evidence_id"]
+    if expected.contract_version == "1.6.0" and (payload["ready"] or target is not None or evidence_id is not None):
+        raise invalid()
     if payload["ready"]:
         if (target is None or blockers or expected.policy_version is None or not isinstance(evidence_id, str)
                 or not re.fullmatch(r"[a-f0-9]{16}", evidence_id)):

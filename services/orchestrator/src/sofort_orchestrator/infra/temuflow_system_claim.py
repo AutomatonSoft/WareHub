@@ -92,13 +92,15 @@ class SystemIntakeLedger:
             frozen = json.loads(frozen_bytes)
             request = json.loads(body)
             external_id = product_identity(p.namespace, kid)
-            ean = request["product"]["variants"][0]["ean"]
+            variant, = request["product"]["variants"]
+            wire_contract = record_only_delivery_contract(request) if self._record_only_enabled else "1.4.0"
+            ean = variant["temu_ean" if wire_contract == "1.6.0" else "ean"]
             if (
                 frozen["inventory"]["account"] != p.account or frozen["inventory"]["kid_id"] != kid
                 or frozen["seller"] != p.seller or frozen["source"] != p.source or frozen["namespace"] != p.namespace
                 or frozen["request"] != request or request["operation"] != "create" or request["revision"] != 1
                 or (self._record_only_enabled and (
-                    record_only_delivery_contract(request) != self._record_only_contract
+                    wire_contract != self._record_only_contract
                     or frozen.get("contract_version", "1.4.0") != self._record_only_contract
                 ))
                 or request["product"]["product_id"] != external_id or len(request["product"]["variants"]) != 1

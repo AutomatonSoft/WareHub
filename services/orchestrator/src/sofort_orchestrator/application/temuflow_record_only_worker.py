@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID
 
-from ..domain.temuflow import record_only_delivery_contract, product_identity, valid_available_quantity, valid_gtin
+from ..domain.temuflow import TemuAllocatedIdentity, record_only_delivery_contract, product_identity, valid_available_quantity, valid_gtin
 from ..infra.http_client import HttpClient
 from ..infra.settings import settings
 from ..infra.temuflow_capability import RECORD_ONLY_EVIDENCE_PATHS, RecordOnlyBinding
@@ -44,6 +44,9 @@ class PilotPin:
     seller_id: int
     policy_version: int | None
     contract_version: str = "1.4.0"
+    source_ean: str | None = None
+    temu_allocation_id: str | None = None
+    available_quantity: int | None = None
 
     def __post_init__(self):
         for value in (self.kid, self.local_source_revision, self.client_id, self.source_id, self.seller_id):
@@ -51,6 +54,12 @@ class PilotPin:
                 raise ValueError("Record-only pilot identity unavailable")
         if self.policy_version is not None and (type(self.policy_version) is not int or not 0 < self.policy_version < 2**63):
             raise ValueError("Record-only pilot identity unavailable")
+        if self.contract_version == "1.6.0":
+            TemuAllocatedIdentity(source_ean=self.source_ean, temu_ean=self.ean, temu_allocation_id=self.temu_allocation_id)
+            if not valid_available_quantity(self.available_quantity) or self.available_quantity == 0:
+                raise ValueError("Record-only allocated quantity unavailable")
+        elif any(value is not None for value in (self.source_ean, self.temu_allocation_id, self.available_quantity)):
+            raise ValueError("Legacy readback requires the legacy pin")
         if self.contract_version not in RECORD_ONLY_EVIDENCE_PATHS:
             raise ValueError("Record-only contract version unavailable")
         if (
@@ -86,13 +95,19 @@ def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, i
         raise ValueError("WareHub inventory identity drifted")
     eans = inventory.get("eans")
     available = inventory.get("available_quantity")
+    allocated = pin.contract_version == "1.6.0"
+    code_key = "temu_ean" if allocated else "ean"
+    expected_allocation = {"source_ean": pin.source_ean, "temu_ean": pin.ean, "temu_allocation_id": pin.temu_allocation_id}
     if (
         actor != pin.submitter_id
-        or inventory.get("schema") != "warehub-inventory-v1" or inventory.get("account") != "JV"
+        or inventory.get("schema") != ("warehub-temu-inventory-v2" if allocated else "warehub-inventory-v1")
+        or inventory.get("account") != "JV"
+        or (allocated and (inventory.get("allocation") != expected_allocation or pin.available_quantity != available
+                          or any(variant.get(key) != value for key, value in expected_allocation.items())))
         or not isinstance(eans, list) or not all(isinstance(ean, str) for ean in eans)
         or not any(valid_gtin(ean) and ean.zfill(14) == pin.ean.zfill(14) for ean in eans)
         or not valid_available_quantity(available) or variant.get("available_quantity") != available
-        or variant.get("ean") != pin.ean or product.get("category_id") != pin.category_id
+        or variant.get(code_key) != pin.ean or product.get("category_id") != pin.category_id
         or body.get("operation") != "create" or type(body.get("revision")) is not int or body["revision"] != 1
         or product.get("product_id") != product_identity(policy.namespace, pin.kid)
         or body != frozen.get("request") or _freeze(body) != body_bytes
@@ -106,7 +121,7 @@ def verified_digest(pin: PilotPin, policy: PendingIntakePolicy, stored: tuple, i
             "kid_id": pin.kid, "account": "JV", "eans": sorted(set(eans)), "available_quantity": available,
         },
         "request": body,
-        **({"contract_version": pin.contract_version} if pin.contract_version == "1.5.0" else {}),
+        **({"contract_version": pin.contract_version} if pin.contract_version != "1.4.0" else {}),
     }
     encoded = _freeze(refreshed)
     recomputed = hashlib.sha256(encoded).hexdigest()
@@ -145,7 +160,8 @@ def _owned_tick(*, read_policy, open_store, read_inventory):
     # Runtime callbacks are already used by the trusted authenticated pending route.
     policy = read_policy()
     pin = PilotPin.load(settings.temuflow_record_only_pilot)
-    send = settings.temuflow_record_only_send_enabled and policy.enabled is True
+    send = (settings.temuflow_record_only_send_enabled and policy.enabled is True
+            and pin.contract_version == "1.6.0" and settings.temuflow_v16_kid_id == str(pin.kid))
     with closing(open_store(Path(settings.temuflow_pending_store_path))) as db:
         # Explicitly provision the persistent journal; never run DDL on service start.
         ledger = SystemIntakeLedger(db, policy=policy, claim_enabled=send, record_only_enabled=True,
@@ -207,7 +223,10 @@ def _owned_tick(*, read_policy, open_store, read_inventory):
             ledger.prepare(kid=pin.kid, source_revision=pin.local_source_revision,
                            verified_current_digest=current_digest)
         client.send_first(ledger, kid=pin.kid, source_revision=pin.local_source_revision,
-                          verified_current_digest=current_digest)
+                          verified_current_digest=current_digest,
+                          authorize_send=lambda: recheck_jv_employee(
+                              pin.submitter_id, api_token=settings.temuflow_jv_eligibility_token, app_env=settings.app_env,
+                          ))
 
 
 async def run_record_only_worker(**deps):

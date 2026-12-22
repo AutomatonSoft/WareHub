@@ -9,11 +9,10 @@ stock fields are read-only and labelled recorded, not available for sale.
 
 The additive allocation model binds one WareHub JV KID, its exact current
 source EAN, one official imported pool entry, and the separate TEMU EAN to a
-server UUID. The private allocator is off by default and not invoked by any
-route in this candidate. It locks the authoritative source, quantity and
+server UUID. The private allocator is off by default and reachable only from the authenticated,
+owner-scoped pending flow when configured. It locks the authoritative source, quantity and
 allocation when called; pool selection checks checksum, GTIN14 alias
-collisions, and other EAN fields on the same item. Real eligibility and
-an exact create request must be verified before a future integration calls
+collisions, and other EAN fields on the same item. The pending route verifies eligibility and the exact Stage KID before calling
 this service. Existing linked TEMU EANs without allocation proof fail
 closed. The allocator does not change any marketplace publication status.
 Do not apply the migration or provision credentials for this source review.
@@ -24,13 +23,34 @@ server-owned `source_ean`, `temu_ean` and `temu_allocation_id`. It leaves
 `in_stock` unchanged. UI cannot assert the allocation. Legacy 1.4 and 1.5
 request and journal shapes are untouched by this serializer.
 
-**Intentional hold before rollout:** submit stays disabled. The pending
-route needs an authenticated employee, an owner-approved policy and a
-transaction-backed allocation + trusted inventory snapshot; the worker
-must persist the 1.6 version/identity and prove readiness via
-`/api/external/v1/capabilities/automatic-intake/evidence-v1-6/` before any
-record-only send (header `X-WareHub-Contract-Version: 1.6.0`); never try
-old source EAN as target or fall back on 1.5/mock. An authenticated category
-catalog and structured complete supplier packaging/attributes read are
-also still needed before a product can qualify. No remote requests or
-runtime tests were made.
+## Default-off pending and worker wiring
+
+The typed form submits only to Stage's authenticated
+`/temuflow/{kid}/pending-intake-v1-6` (no legacy or mock fallback). The
+server requires a current approved employee, pre-provisioned local journal,
+and explicit exact `WAREHUB_TEMU_V16_KID_ID` on both services. The private
+allocator is behind its own off-by-default flag, normal WareHub internal
+service auth and the existing separate eligibility secret file, which needs
+an approved read-only mount into services as well as orchestrator. The
+public gateway denies the internal path. Browser fields cannot supply
+target EAN, allocation UUID or quantity. A retry after a successful pool
+reservation reuses the same allocation and a byte-equivalent frozen draft
+reuses the same local revision; no automatic remote retry exists.
+
+Before processing, both worker flags remain default-off. A new 1.6 POST
+requires the separately approved exact pilot pin (local revision, SHA,
+provider fingerprint, employee, client/source/seller, source EAN, target
+EAN, allocation UUID, positive exact quantity), a matching fresh private
+snapshot and successful employee recheck, and authenticated
+`/api/external/v1/capabilities/automatic-intake/evidence-v1-6/` with positive
+record-only intake readiness. Existing 1.4/1.5 claims remain readback-only;
+no first POST is allowed for them in this candidate. The 1.6 POST keeps
+`X-WareHub-Contract-Version: 1.6.0` and the existing record-only header,
+bytes and stable idempotency key. A local receipt is not acceptance or
+publication. Category-specific requirements may still block a card at
+provider validation; the form does not fabricate unmapped characteristics.
+
+Rollout separately requires review/applying 0055, existing durable store
+verification, scoped Stage configuration, eligible exact real product data
+and provider 1.6 readiness. No credentials, flags, live verification,
+allocation, receipt, or provider request were used to prepare this change.

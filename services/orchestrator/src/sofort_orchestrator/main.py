@@ -218,12 +218,12 @@ async def lifespan(_app: FastAPI):
     configure_runtime_dependencies()
     record_only_worker_task: asyncio.Task | None = None
     if settings.app_env == "stage" and settings.temuflow_record_only_worker_enabled:
-        from .api.temuflow_pending_routes import _inventory, _open_existing_store, _read_configured_policy
+        from .api.temuflow_pending_routes import allocated_inventory, _open_existing_store, _read_configured_policy
         from .application.temuflow_record_only_worker import run_record_only_worker
 
         record_only_worker_task = asyncio.create_task(run_record_only_worker(
             read_policy=lambda: _read_configured_policy(allow_disabled=True),
-            open_store=_open_existing_store, read_inventory=_inventory,
+            open_store=_open_existing_store, read_inventory=allocated_inventory,
         ))
     if settings.enable_job_worker:
         service = Deps.service

@@ -60,6 +60,15 @@ def record_only_delivery_contract(body: dict) -> str:
     if isinstance(terms, SplitFulfillment):
         if terms.availability_type != "in_stock":
             raise ValueError("WareHub record-only intake requires in-stock terms for contract 1.5")
+        variant, = body["product"]["variants"]
+        if {"source_ean", "temu_ean", "temu_allocation_id"} & variant.keys():
+            if "ean" in variant:
+                raise ValueError("New and legacy GTIN representations cannot mix")
+            TemuAllocatedIdentity.model_validate({key: variant.get(key)
+                for key in ("source_ean", "temu_ean", "temu_allocation_id")})
+            if not valid_available_quantity(variant.get("available_quantity")) or variant["available_quantity"] == 0:
+                raise ValueError("Allocated intake requires positive stock")
+            return "1.6.0"
         return "1.5.0"
     return "1.4.0"
 
