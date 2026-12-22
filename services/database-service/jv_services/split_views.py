@@ -68,7 +68,12 @@ class JVProductUpdateByEANAPIView(_ForcedSiteMixin, _BaseJVProductUpdateByEANAPI
 
 
 class JVProductUpdateByArtikelnrAPIView(JVProductUpdateByEANAPIView):
-    pass
+    def patch(self, request, ean: str):
+        if "shopware_localized" in request.data:
+            from .shopware_stage_localized_view import apply_shopware_localized_pilot
+
+            return apply_shopware_localized_pilot(request, ean)
+        return super().patch(request, ean)
 
 
 class JVProductSyncByEANAPIView(_ForcedSiteMixin, _BaseJVProductCreateByEANAPIView):

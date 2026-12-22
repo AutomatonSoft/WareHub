@@ -348,3 +348,24 @@ export async function xljvGetDeliveryOptions(params: {
   const payload = (await parseJsonSafe(response)) as { items?: Array<{ id: number; label: string; is_default?: boolean }>; detail?: string };
   return { response, payload };
 }
+
+export async function xljvShopwareStageLocalizedUpdate(params: {
+  article: string;
+  siteKey: string;
+  name: string;
+  description: string;
+}): Promise<{ confirmed: boolean; code?: string }> {
+  const response = await apiFetch(
+    `/api/v1/jv/products/update-by-artikelnr/${encodeURIComponent(params.article)}/${buildQuery({ site_key: params.siteKey })}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ shopware_localized: { name: params.name, description: params.description } }),
+    },
+  );
+  const data = (await parseJsonSafe(response)) as { provider?: string; localized_readback?: string; code?: string };
+  return {
+    confirmed: response.ok && data.provider === "shopware-stage" && data.localized_readback === "confirmed",
+    code: data.code,
+  };
+}

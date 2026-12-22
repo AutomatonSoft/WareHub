@@ -91,3 +91,33 @@ Product, Product Editor, batch/worker/toggle, provider setting, or import
 flow has been switched. Next inputs for safe write planning remain exact
 per-site delivery/category/tax ownership and an approved existing product for
 identity readback. No authorized Shopware product write has occurred.
+
+## Executable but disabled localized existing-product pilot
+
+The Product Editor's separate **Save localized text to Shopware Stage** action
+submits the explicit `shopware_localized` envelope to the existing
+`PATCH /api/v1/jv/products/update-by-artikelnr/{article}/` branch. It is hidden
+without the explicit frontend stage flag, and server execution also requires
+a true Stage runtime, exact provider opt-in and an authenticated WareHub admin
+session. The server config pins a single approved site domain, sales-channel,
+language/locale, currency, article/EAN and distinct Shopware 32-hex product ID.
+Credentials are separate stage read and write integrations, not legacy FTP
+credentials or the authentication used to obtain the catalog evidence above.
+
+The source-only preflight matches the channel/language/currency IDs and codes,
+verifies a leaf product and exactly one current visibility association for the
+approved channel, and requires explicit ownership of the language. It PATCHes
+only plain name/description, with the exact language context and no fallback
+to Cosmoshop, and reads plain (not inherited/translated) fields back through
+the same language context. Persist one claim before PATCH; any uncertain result
+holds that exact product/language lock and cannot resend automatically. The
+write credential is never placed in a user response. Shopware's reference:
+[language headers](https://developer.shopware.com/docs/guides/development/integrations-api/request-headers.html).
+
+Price, stock, tax, manufacturer, product-wide delivery, categories/media,
+visibility and Sofort toggles are explicitly not supported by this operation.
+The ordinary Editor, generic/legacy source handlers, Create, batch, workers and
+FTP have not been switched; this action does not call them. No Stage write
+has been performed and no live configuration or credentials were provisioned
+to activate the action. Before activation, verify write role, exact linked
+article, ownership, and runtime controls with the owner.

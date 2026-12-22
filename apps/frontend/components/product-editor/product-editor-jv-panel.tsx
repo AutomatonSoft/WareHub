@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabels } from "../../app/use-labels";
 import { JvDescriptionEditor } from "../../app/create-product/jv-description-editor";
+import { ProductEditorShopwareLocalized } from "./product-editor-shopware-localized";
 import { ProductEditorPanelLayout } from "./product-editor-shared-panels";
 import { buildJvChangedFields } from "./product-editor-model";
 import {
@@ -505,6 +506,10 @@ export function ProductEditorJvPanel(props: ProductEditorJvPanelProps) {
       }
       topLeft={<>
         <ProductEditorJvCreateForm draft={props.draft} onChange={props.onChange} />
+        {!isXlMode ? (
+          <ProductEditorShopwareLocalized key={`${activeSiteKey}:${props.draft.source_model}`}
+            article={props.draft.source_model} siteKey={activeSiteKey} />
+        ) : null}
         <div className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-2">
           <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-white px-3 py-2.5">
             <p className="text-sm font-semibold text-foreground">{t.sofortLabel}</p>
