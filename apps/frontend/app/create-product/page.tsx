@@ -3149,6 +3149,7 @@ export default function CreateProductPage() {
                       <div className="text-sm text-muted-foreground">{t.ottoNoProductForEan}</div>
                     ) : null}
                     <OttoCreateProductPanel
+                      showMissingRequiredAttributes
                       key={activeTab}
                       initialDraft={activeOttoInitialDraft}
                       draftKey={`${activeTab}:${activeDraftContextKey}`}
