@@ -121,3 +121,26 @@ FTP have not been switched; this action does not call them. No Stage write
 has been performed and no live configuration or credentials were provisioned
 to activate the action. Before activation, verify write role, exact linked
 article, ownership, and runtime controls with the owner.
+
+## CREATE source candidate: inactive scalar phase, not finished product
+
+A separate source-only Stage writer can assemble an explicit minimal inactive
+product using the approved product UUID/article/GTIN, exact site-language/
+currency binding and validated scalar references. It verifies the existing tax,
+manufacturer and delivery UUIDs and checks absence of article, product UUID
+and equivalent GTIN representations before the write. The write is a fixed
+POST to the Stage product API, no retry; durable locks on product ID, article
+and GTIN are saved first. Prices stay exact decimal JSON. Readback must verify
+the same scalar fields, remain inactive, and have zero visibility links.
+An uncertain outcome never resets the locks.
+
+Catalog categories, scoped main category, media/cover, other locales, and
+channel visibility are explicitly persisted as pending in the scalar progress
+record. No activation is allowed. This path does not accept these associations
+and pretend to apply them: their exact IDs and complete readback must be done
+in separately staged follow-up operations. Shared categories must not be
+upserted merely to guess association IDs; Stage uses separate primary category
+and gallery objects that require exact product/channel/media links. Preserve
+missing legacy field mappings as blockers rather than turn on a partial
+product. This code has no UI, route, worker, configuration or credential setup.
+No actual Shopware writes have been executed.
