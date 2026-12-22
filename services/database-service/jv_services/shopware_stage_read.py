@@ -200,6 +200,13 @@ def _allowed_request(method: str, path: str, *, has_body: bool, authenticated: b
     return False
 
 
+def _http_error(status: int, *, authenticated: bool) -> StageReadError:
+    if status in {401, 403}:
+        phase = "catalog_read" if authenticated else "oauth"
+        return StageReadError(f"{phase}_http_{status}")
+    return StageReadError({404: "not_found", 429: "rate_limited"}.get(status, "unexpected_http_status"))
+
+
 def _exchange(method: str, path: str, body: dict | None, bearer: str | None) -> dict:
     if not _allowed_request(method, path, has_body=body is not None, authenticated=bearer is not None):
         raise StageReadError("request_not_allowed")
@@ -219,10 +226,7 @@ def _exchange(method: str, path: str, body: dict | None, bearer: str | None) -> 
         conn.request(method, path, body=payload, headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
-                raise StageReadError({
-                    401: "authorization_denied", 403: "authorization_denied",
-                    404: "not_found", 429: "rate_limited",
-                }.get(response.status, "unexpected_http_status"))
+                raise _http_error(response.status, authenticated=bearer is not None)
             if response.getheader("Content-Type", "").split(";", 1)[0].lower().strip() != "application/json":
                 raise StageReadError("unexpected_content_type")
             raw = response.read(_MAX_RESPONSE + 1)
