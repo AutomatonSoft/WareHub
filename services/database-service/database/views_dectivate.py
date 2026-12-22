@@ -46,6 +46,10 @@ class MarketplaceDeactivateByKidAPIView(APIView):
     permission_classes = [SessionRolePermission]
 
     def post(self, request):
+        if isinstance(request.data, dict) and "shopware_stage_toggle" in request.data:
+            from jv_services.shopware_stage_toggle_view import apply_shopware_stage_toggle
+
+            return apply_shopware_stage_toggle(request, kind="single")
         actor = session_actor(request)
         body = request.data or {}
 
@@ -88,6 +92,10 @@ class MarketplaceJVDeactivateSofortByKidAPIView(APIView):
     permission_classes = [SessionRolePermission]
 
     def post(self, request):
+        if isinstance(request.data, dict) and "shopware_stage_toggle" in request.data:
+            from jv_services.shopware_stage_toggle_view import apply_shopware_stage_toggle
+
+            return apply_shopware_stage_toggle(request, kind="sofort")
         actor = session_actor(request)
         serializer = MarketplaceJVDeactivateByKidSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)

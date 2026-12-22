@@ -40,7 +40,8 @@ class Resource(str, Enum):
 
 _FIELDS = MappingProxyType({
     Resource.PRODUCT: ("id", "productNumber", "ean", "active", "parentId", "taxId", "manufacturerId",
-                       "deliveryTimeId", "coverId", "categoryIds", "childCount"),
+                       "deliveryTimeId", "coverId", "categoryIds", "childCount", "name", "description",
+                       "stock", "manufacturerNumber", "metaTitle", "metaDescription", "keywords"),
     Resource.CATEGORY: ("id", "parentId", "name", "active", "visible"),
     Resource.MAIN_CATEGORY: ("id", "salesChannelId", "productId", "categoryId"),
     Resource.SALES_CHANNEL: ("id", "name", "active", "languageId", "currencyId", "navigationCategoryId"),
@@ -150,9 +151,10 @@ class ShopwareStageReader:
         _detail_path(resource, item_id)
         return self._detail_with_bearer(self._token(), resource, item_id)
 
-    def _detail_with_bearer(self, bearer: str, resource: Resource, item_id: str) -> dict:
+    def _detail_with_bearer(self, bearer: str, resource: Resource, item_id: str, *, language_id: str | None = None) -> dict:
         path = _detail_path(resource, item_id)
-        response = _exchange("GET", path, None, bearer)
+        response = (_exchange("GET", path, None, bearer, language_id=language_id)
+                    if language_id is not None else _exchange("GET", path, None, bearer))
         row = _project(resource, response.get("data", response))
         if row["id"] != item_id:
             raise StageReadError("catalog_identity_mismatch")
@@ -216,9 +218,11 @@ def _http_error(status: int, *, authenticated: bool) -> StageReadError:
     return StageReadError({404: "not_found", 429: "rate_limited"}.get(status, "unexpected_http_status"))
 
 
-def _exchange(method: str, path: str, body: dict | None, bearer: str | None) -> dict:
+def _exchange(method: str, path: str, body: dict | None, bearer: str | None, *, language_id: str | None = None) -> dict:
     if not _allowed_request(method, path, has_body=body is not None, authenticated=bearer is not None):
         raise StageReadError("request_not_allowed")
+    if language_id is not None and (bearer is None or method != "GET" or not _valid_id(language_id)):
+        raise StageReadError("read_language_context_invalid")
     # Direct HTTPSConnection has no proxy or redirect machinery. Do not enable
     # debug logging or SSL key logging; require the OS trusted CA certificate set.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -228,6 +232,8 @@ def _exchange(method: str, path: str, body: dict | None, bearer: str | None) -> 
         headers = {"Accept": "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
+        if language_id is not None:
+            headers["sw-language-id"] = language_id
         payload = None
         if body is not None:
             headers["Content-Type"] = "application/json"

@@ -180,3 +180,41 @@ regional cutover: legacy read models still need proper Shopware switching,
 media ingestion needs its own controls, and no real writes, provider toggle or
 deployment were performed. Schedule an isolated owner-approved write window
 only after the instance role and exact approved bindings are verified.
+
+## Opted-in JV reads and pinned single-site status controls
+
+The existing JV article lookup, rubric tree and delivery endpoints can select
+the Stage Shopware reader only for keys in the explicit Stage read allowlist
+or migrated-site fence. Missing, unverified and malformed opted-in site/locale/
+reference configuration blocks there; there is no Cosmoshop fallback. The
+native article lookup uses `provider=shopware`, verifies exact article/product
+identity and language-selected status, and explicitly does not return a fake
+legacy snapshot or overwrite the numeric local source ID. Mixed all-site
+discovery retains original legacy results for other sites while native reads
+are returned separately in `shopware_sites`; unmodified clients should not treat
+missing legacy data as permission to create. Rubrics/delivery expose existing
+UI numeric IDs only through explicit exact Shopware mappings. No category tree,
+price, content or delivery defaults are inferred from the domain.
+
+The existing explicit JV action and dedicated Sofort-by-KID action can accept
+a single pinned `shopware_stage_toggle` envelope. Default-off Stage gate,
+backend-bridged admin session, exact Origin, CSRF, and owner-approved request
+plus config fingerprint are mandatory. Sofort additionally proves the exact JV
+KID/EAN association and does not fan out to the legacy multi-site update or
+change WareHub inventory state. Full channel-domain evidence must match the
+explicit approved alias set. A product with only the exact owned channel may
+change global active under its dedicated owner-approved mode; a shared active
+product may add or remove only the exact pinned Shopware ProductVisibility
+row while preserving every other visibility. No product is deleted. Existing
+inactive CREATE candidates cannot activate before persisted recipe completion.
+Successful readback proves the active flag/association state, not buyer
+visibility. Unknown results retain the durable lock, without retries.
+Legacy multi-site Sofort refuses before effects when a target is opted in.
+
+These routes are local candidates, not enabled or run against Stage. Before a
+controlled write, independently verify exact URL aliases, integration
+role/scopes, admin/CSRF ingress and owner-approved target and operation; exercise
+the exact read/payload contract with authorized Stage data and define manual
+reconciliation/rollback. Full editor support for native product reads,
+additional legacy fields and coordinated cutover remain separate. No blanket
+provider substitution or rewiring of other marketplaces was performed.

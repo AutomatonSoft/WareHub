@@ -182,8 +182,14 @@ export function extractProductEditorApiError(error: unknown): ProductEditorApiEr
   };
 }
 
+function jvConfiguredStageReadLanguage(siteKey: string): "de" | "en" {
+  const enabled = process.env.NEXT_PUBLIC_JV_SHOPWARE_STAGE_READ_SITE_KEYS?.split(",").map(key => key.trim()) ?? [];
+  return process.env.NEXT_PUBLIC_APP_ENV === "stage" && enabled.includes(siteKey) && siteKey === "JV_CO_UK"
+    ? "en" : "de";
+}
+
 export async function getJvDeliveryOptions(siteKey = "JV_DE"): Promise<ProductEditorJvDeliveryOption[]> {
-  const response = await apiFetch(`/api/v1/jv/delivery-options/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=de`, { method: "GET" });
+  const response = await apiFetch(`/api/v1/jv/delivery-options/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=${jvConfiguredStageReadLanguage(siteKey)}`, { method: "GET" });
   const body = await readJsonSafe(response);
   if (!response.ok) {
     throw toApiError(response, body, "JV delivery options load failed.");
@@ -213,7 +219,7 @@ export async function getJvDeliveryOptions(siteKey = "JV_DE"): Promise<ProductEd
 }
 
 export async function getJvRubricOptions(siteKey = "JV_DE"): Promise<ProductEditorJvCategoryOption[]> {
-  const response = await apiFetch(`/api/v1/jv/rubrics/tree/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=de`, { method: "GET" });
+  const response = await apiFetch(`/api/v1/jv/rubrics/tree/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=${jvConfiguredStageReadLanguage(siteKey)}`, { method: "GET" });
   const body = await readJsonSafe(response);
   if (!response.ok) {
     throw toApiError(response, body, "JV rubric tree load failed.");
@@ -246,7 +252,7 @@ export async function getJvRubricOptions(siteKey = "JV_DE"): Promise<ProductEdit
 }
 
 export async function getJvRubricTree(siteKey = "JV_DE"): Promise<ProductEditorJvRubricNode[]> {
-  const response = await apiFetch(`/api/v1/jv/rubrics/tree/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=de`, { method: "GET" });
+  const response = await apiFetch(`/api/v1/jv/rubrics/tree/?site=JV&site_key=${encodeURIComponent(siteKey)}&language=${jvConfiguredStageReadLanguage(siteKey)}`, { method: "GET" });
   const body = await readJsonSafe(response);
   if (!response.ok) {
     throw toApiError(response, body, "JV rubric tree load failed.");
