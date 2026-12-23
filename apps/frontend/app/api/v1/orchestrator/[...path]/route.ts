@@ -129,6 +129,30 @@ async function proxyToOrchestrator(request: NextRequest, path: string[]): Promis
     }
   }
 
+  const authoringPath = /^temuflow\/[1-9][0-9]*\/authoring-draft$/.test(normalizedPath);
+  if (authoringPath) {
+    const headers = { "cache-control": "no-store" };
+    if (process.env.APP_ENV !== "stage" || query || !["GET", "PUT"].includes(request.method)) {
+      return NextResponse.json({ code: "TEMUFLOW_AUTHORING_DISABLED" }, { status: 503, headers });
+    }
+    if (!authorizationHeader) {
+      return NextResponse.json({ code: "WAREHUB_AUTHORIZATION_REQUIRED" }, { status: 401, headers });
+    }
+    if (body && body.length > 256 * 1024) {
+      return NextResponse.json({ code: "TEMUFLOW_AUTHORING_TOO_LARGE" }, { status: 413, headers });
+    }
+    try {
+      const response = await fetch(resolveOrchestratorTarget("http://orchestrator:8011/api/v1", normalizedPath), {
+        method: request.method, headers: { authorization: authorizationHeader, "content-type": "application/json" },
+        body, cache: "no-store", redirect: "error",
+      });
+      return new NextResponse(await response.text(), { status: response.status,
+        headers: { "content-type": "application/json", ...headers } });
+    } catch {
+      return NextResponse.json({ code: "TEMUFLOW_AUTHORING_UNAVAILABLE" }, { status: 503, headers });
+    }
+  }
+
   const pendingPath = request.method === "POST"
     && /^temuflow\/[1-9][0-9]*\/pending-intake(?:-v1-6)?$/.test(normalizedPath);
   if (pendingPath) {

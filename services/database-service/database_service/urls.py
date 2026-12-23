@@ -19,7 +19,7 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from database.views_archive import KidArchiveAPIView
 from database.temuflow_allocated_inventory import TemuAllocatedInventoryAPIView, TemuAllocationEligibilityAPIView
-from database.temuflow_views import TemuflowInventoryAPIView, TemuflowInventorySnapshotAPIView
+from database.temuflow_views import TemuflowInventoryAPIView, TemuflowInventorySnapshotAPIView, TemuflowAuthoringContextAPIView
 from database.publication_state_views import PublicationStatesAPIView
 from django.urls import path
 from rest_framework.permissions import AllowAny
@@ -202,6 +202,7 @@ api_v1_patterns = [
     path("api/v1/kids/<int:pk>/detail-view/", KidDetailViewAPIView.as_view(), name="kid-detail-view-v1"),
     path("api/v1/kids/<int:pk>/temuflow-inventory/", TemuflowInventoryAPIView.as_view(), name="kid-temuflow-inventory-v1"),
     path("api/v1/kids/<int:pk>/temuflow-inventory-snapshot/", TemuflowInventorySnapshotAPIView.as_view(), name="kid-temuflow-inventory-snapshot-v1"),
+    path("internal/temuflow/jv/kids/<int:pk>/authoring-context/", TemuflowAuthoringContextAPIView.as_view(), name="temuflow-authoring-context-v1"),
     path("api/v1/kids/<int:pk>/composite-update/", KidCompositeUpdateAPIView.as_view(), name="kid-composite-update-v1"),
     path("api/v1/kids/mark-out-of-stock/", KidMarkOutOfStockAPIView.as_view(), name="kid-mark-out-of-stock-v1"),
     path("api/v1/kids/bulk-update/", KidsBulkUpdateAPIView.as_view(), name="kids-bulk-update-v1"),

@@ -45,3 +45,18 @@ class TemuflowInventorySnapshotAPIView(APIView):
             "eans": sorted({row[name].strip() for name in ean_fields if row[name] and row[name].strip()}),
             "available_quantity": row["product_attributes__quantity"],
         }, headers={"Cache-Control": "no-store"})
+
+
+class TemuflowAuthoringContextAPIView(APIView):
+    """Only the exact current JV KID and its main source EAN, no allocation."""
+
+    permission_classes = [TemuflowServicePermission]
+
+    def get(self, request, pk):
+        row = get_object_or_404(
+            Kid.objects.filter(account="JV", archived=False).values("pk", "account", "ean__main_ean_jv"),
+            pk=pk,
+        )
+        return Response({"kid_id": row["pk"], "account": row["account"],
+                         "source_ean": (row["ean__main_ean_jv"] or "").strip()},
+                        headers={"Cache-Control": "no-store"})
