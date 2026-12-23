@@ -67,7 +67,7 @@ export function submitTemuflowPendingIntake(kidId: number, ean: string, draft: o
 
 
 export function loadTemuflowPendingMode(signal: AbortSignal) {
-  return request<{ enabled: boolean }>(`${base}/pending-ui-mode`, { signal });
+  return request<{ enabled: boolean; authoring_enabled?: boolean }>(`${base}/pending-ui-mode`, { signal });
 }
 
 export function submitTemuV16PendingIntake(kidId: number, sourceEan: string, categorySchemaVersion: string, draft: object) {

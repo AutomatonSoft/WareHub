@@ -164,10 +164,10 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   // cannot authorize file selection or submission before the effect rechecks.
   const observationEpoch = useMemo(() => ({ kidId, active, chooserOpen }), [kidId, active, chooserOpen]);
   const [observation, setObservation] = useState<{
-    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean;
+    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; authoringMode?: boolean; modeFailed?: boolean; failed?: boolean;
   }>();
   const currentObservation = observation?.epoch === observationEpoch ? observation : undefined;
-  const { snapshot, mode, modeFailed, failed = false } = currentObservation ?? {};
+  const { snapshot, mode, authoringMode, modeFailed, failed = false } = currentObservation ?? {};
   const [stockGallery, setStockGallery] = useState<{ kidId: number; photos: string[] }>();
   const [name, setName] = useState("");
   const [descriptionText, setDescription] = useState("");
@@ -295,15 +295,15 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     if ((!epoch.active && !epoch.chooserOpen) || epoch.kidId === null) return;
     const exactKid = epoch.kidId;
     const stop = new AbortController();
-    function observe(next: { snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean }) {
+    function observe(next: { snapshot?: Snapshot; mode?: boolean; authoringMode?: boolean; modeFailed?: boolean; failed?: boolean }) {
       if (!stop.signal.aborted) {
         setObservation(previous => ({
           ...(previous?.epoch === epoch ? previous : { epoch }), ...next,
         }));
       }
     }
-    void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true }))
-      .catch(() => observe({ mode: false, modeFailed: true }));
+    void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true, authoringMode: result.authoring_enabled === true }))
+      .catch(() => observe({ mode: false, authoringMode: false, modeFailed: true }));
     void fetchInventoryRowsByKid(exactKid, 1).then(response => {
       if (stop.signal.aborted) return;
       const rows = Array.isArray(response) ? response : response.results ?? [];
@@ -350,7 +350,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   }, [active, categoryId, selectedCategory?.schema_version, schemaReload]);
 
   const remoteUploadAllowed = active && snapshot?.account === "JV" && !failed;
-  const canAuthorDraft = active && !failed && kidId !== null && snapshot?.account === "JV" && !!snapshot.sourceEan;
+  const canAuthorDraft = active && authoringMode === true && !failed && kidId !== null && snapshot?.account === "JV" && !!snapshot.sourceEan;
   const ready = (active || chooserOpen) && !draftBusy && !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
   const chooserStatus: TemuTileStatus = kidId === null || failed || modeFailed ? "unavailable"
@@ -478,7 +478,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
               <Input name="title" required maxLength={500} value={name} onChange={e => setName(e.target.value)} />
             </label>
             <div className="md:col-span-2">
-              {active && !busy
+              {active && !busy && !draftBusy
                 ? <TemuVisualDescription value={descriptionText} label={t.description} onChange={setDescription} />
                 : <p className="whitespace-pre-wrap">{descriptionText}</p>}
               <input type="hidden" name="description" value={descriptionText} />
