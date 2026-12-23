@@ -25,6 +25,8 @@ const labels = {
     inStock: "In-stock products only. The available quantity is verified separately before submission.",
     missingKid: "Open Create Product from a WareHub stock item first.", loading: "Checking WareHub…",
     jvOnly: "Only items whose WareHub account is JV can be sent through this tab.",
+    categoryAccountMissing: "This item has no WareHub account. TEMU categories are available only for JV items.",
+    categoryJvOnly: "TEMU categories are available only for JV items.",
     disabled: "TEMU submission is disabled on this environment.",
     pendingIdentity: "Submission is paused until the verified separate TEMU EAN allocation and contract are available.",
     failed: "WareHub could not verify this product. No submission was made.",
@@ -39,6 +41,8 @@ const labels = {
     inStock: "Только товары в наличии. Доступное количество проверяется отдельно перед отправкой.",
     missingKid: "Откройте создание товара из складского списка WareHub.", loading: "Проверка WareHub…",
     jvOnly: "В этой вкладке можно отправлять только товары аккаунта JV в WareHub.",
+    categoryAccountMissing: "У товара не указан аккаунт WareHub. Категории TEMU доступны только для товаров JV.",
+    categoryJvOnly: "Категории TEMU доступны только для товаров JV.",
     disabled: "Отправка в TEMU выключена на этом стенде.",
     pendingIdentity: "Отправка недоступна, пока не подтверждены отдельный EAN TEMU и контракт интеграции.",
     failed: "Не удалось проверить товар в WareHub. Ничего не отправлено.",
@@ -53,6 +57,8 @@ const labels = {
     inStock: "Nur Lagerware. Die verfügbare Menge wird vor dem Senden separat geprüft.",
     missingKid: "Öffnen Sie die Produkterstellung aus der WareHub-Bestandsliste.", loading: "WareHub wird geprüft…",
     jvOnly: "Nur WareHub-Artikel des Kontos JV können über diesen Tab gesendet werden.",
+    categoryAccountMissing: "Dieser Artikel hat kein WareHub-Konto. TEMU-Kategorien sind nur für JV-Artikel verfügbar.",
+    categoryJvOnly: "TEMU-Kategorien sind nur für JV-Artikel verfügbar.",
     disabled: "Der TEMU-Versand ist in dieser Umgebung deaktiviert.",
     pendingIdentity: "Versand erst nach bestätigter separater TEMU-EAN und geprüftem Integrationsvertrag.",
     failed: "WareHub konnte den Artikel nicht prüfen. Es wurde nichts gesendet.",
@@ -163,8 +169,15 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const list = items ?? warehousePhotos.map(src => ({ id: src, src, isLocal: false }));
   const photoBlocked = list.some(photo => photo.isLocal || broken.has(photo.id));
   const [catalog, setCatalog] = useState<{ rows: TemuCategory[]; observedAt: string } | null>(null);
-  const categories = catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
+  const categoryAccess = kidId === null ? "missingKid" : failed ? "failed" : !snapshot ? "checking"
+    : snapshot.account == null || snapshot.account === "" ? "missingAccount"
+    : snapshot.account !== "JV" ? "jvOnly" : "eligible";
+  const categories = categoryAccess === "eligible" && catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
   const [categoryLoading, setCategoryLoading] = useState(false);
+  const [categoryAttempted, setCategoryAttempted] = useState(false);
+  const categoryNotice = categoryAccess === "missingKid" ? t.missingKid : categoryAccess === "failed" ? t.failed
+    : categoryAccess === "checking" ? t.loading : categoryAccess === "missingAccount" ? t.categoryAccountMissing
+    : categoryAccess === "jvOnly" ? t.categoryJvOnly : null;
   const [categoryId, setCategoryId] = useState("");
   const [schema, setSchema] = useState<TemuCategorySchema | null>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
@@ -291,7 +304,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     void loadTemuCategories(stop.signal).then(rows => {
       if (!stop.signal.aborted) setCatalog(rows);
     }).catch(() => { if (!stop.signal.aborted) setCatalog(null); })
-      .finally(() => { if (!stop.signal.aborted) setCategoryLoading(false); });
+      .finally(() => { if (!stop.signal.aborted) { setCategoryLoading(false); setCategoryAttempted(true); } });
     return () => stop.abort();
   }, [active, snapshot?.account, kidId]);
 
@@ -381,15 +394,18 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
                 : <p className="whitespace-pre-wrap">{descriptionText}</p>}
               <input type="hidden" name="description" value={descriptionText} />
             </div>
-            <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading}
+            {categoryNotice ? <div className="space-y-2 md:col-span-2">
+              <div className="text-sm font-medium">{t.category}</div>
+              <p role="status">{categoryNotice}</p>
+            </div> : <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading || !categoryAttempted}
               selected={categoryId} onSelect={id => {
                 setSchema(null);
                 setSchemaLoading(false);
                 setAttributeValues({});
                 setCategoryId(id);
-              }} />
+              }} />}
             <input type="hidden" name="category" value={selectedCategory?.category_id ?? ""} />
-            {categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
+            {categoryAccess === "eligible" && categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
               : schemaLoading ? <p role="status">{details.schemaLoading}</p>
               : !verifiedSchema ? <p role="status">{details.schemaUnavailable}</p>
               : <div className="space-y-2 md:col-span-2">
