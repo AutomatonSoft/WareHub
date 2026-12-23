@@ -110,12 +110,33 @@ def observe_pinned_allocation_eligibility(*, kid_id, source_ean):
     return True
 
 
+def check_held_test_quantity(pilot, available, expected, *, expected_pool_id=None, expected_target_ean=None, env):
+    """Only the exact separately enabled held-test may request locked stock=1."""
+    # When the separate exact test gate is on, even the legacy private POST
+    # must not reserve this KID without the expected locked quantity.
+    if all(value is None for value in (expected, expected_pool_id, expected_target_ean)) \
+            and env.get("WAREHUB_TEMU_PERMANENT_HELD_TEST_ENABLED") != "1":
+        return
+    if (env.get("APP_ENV") != "stage"
+            or env.get("WAREHUB_TEMU_PERMANENT_HELD_TEST_ENABLED") != "1"
+            or pilot.kid_id != 4510 or pilot.source_ean != "4062292005305"
+            or type(expected) is not int or expected != 1
+            or type(expected_pool_id) is not int or expected_pool_id != pilot.pool_id
+            or type(expected_target_ean) is not str or expected_target_ean != pilot.target_ean
+            or type(available) is not int or available != expected):
+        raise ValueError("Exact held-test stock is not confirmed")
+
+
 @transaction.atomic
-def allocate_warehub_temu_gtin(*, kid_id, source_ean):
+def allocate_warehub_temu_gtin(*, kid_id, source_ean, expected_quantity=None,
+                               expected_pool_id=None, expected_target_ean=None):
     """One atomic reservation and stable replay; no publish status mutation."""
     pilot = _approved_pilot(kid_id, source_ean)
     bounded_stage_lock_wait()
-    row, _, proof, pool = _allocation_inputs(pilot, lock_rows=True)
+    row, attrs, proof, pool = _allocation_inputs(pilot, lock_rows=True)
+    # ProductAttributes is locked above; reject before the permanent EAN reservation.
+    check_held_test_quantity(pilot, attrs.quantity, expected_quantity, expected_pool_id=expected_pool_id,
+                             expected_target_ean=expected_target_ean, env=os.environ)
     with serialize_ean_ownership([pilot.source_ean, pilot.target_ean]):
         _validate_allocation(pilot, row, proof, pool, check=_assert_pool_ownership)
         if proof is not None:

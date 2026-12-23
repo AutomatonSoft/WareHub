@@ -67,11 +67,21 @@ class TemuAllocatedInventoryAPIView(APIView):
     def post(self, request, pk):
         if not self._authorized(request, pk):
             return Response({"code": "TEMU_V16_ALLOCATION_DISABLED"}, status=403)
-        if not isinstance(request.data, dict) or set(request.data) != {"source_ean"}:
+        if not isinstance(request.data, dict) or set(request.data) not in (
+                {"source_ean"}, {"source_ean", "expected_quantity", "expected_pool_id", "expected_target_ean"}):
+            return Response({"code": "TEMU_V16_SOURCE_INVALID"}, status=422)
+        expected = request.data.get("expected_quantity")
+        expected_pool = request.data.get("expected_pool_id")
+        expected_target = request.data.get("expected_target_ean")
+        if "expected_quantity" in request.data and (type(expected) is not int or expected != 1
+                or type(expected_pool) is not int or not 0 < expected_pool < 2**63
+                or type(expected_target) is not str or not re.fullmatch(r"[0-9]{13}", expected_target)):
             return Response({"code": "TEMU_V16_SOURCE_INVALID"}, status=422)
         try:
             with transaction.atomic():
-                proof = allocate_warehub_temu_gtin(kid_id=pk, source_ean=request.data["source_ean"])
+                kwargs = {"expected_quantity": expected, "expected_pool_id": expected_pool,
+                          "expected_target_ean": expected_target} if "expected_quantity" in request.data else {}
+                proof = allocate_warehub_temu_gtin(kid_id=pk, source_ean=request.data["source_ean"], **kwargs)
                 return self._snapshot(pk, proof)
         except OperationalError as exc:
             if is_lock_timeout(exc):
