@@ -125,14 +125,26 @@ class PendingV16Body(ContractModel):
     draft: TemuflowDraft
 
 
-def allocated_inventory(http: HttpClient, kid: int, *, source_ean: str | None = None) -> dict:
+def allocated_inventory(http: HttpClient, kid: int, *, source_ean: str | None = None,
+                        expected_quantity: int | None = None, expected_pool_id: int | None = None,
+                        expected_target_ean: str | None = None) -> dict:
     url = f"http://services:8000/internal/temuflow/jv/kids/{kid}/allocated-inventory/"
     headers = {"X-WareHub-Service-Token": settings.service_auth_token,
                "X-WareHub-TEMUFlow-Eligibility-Token": settings.temuflow_jv_eligibility_token,
                "Accept": "application/json"}
+    guarded = any(value is not None for value in (expected_quantity, expected_pool_id, expected_target_ean))
+    if guarded and (kid != 4510 or source_ean != "4062292005305" or type(expected_quantity) is not int
+            or expected_quantity != 1 or type(expected_pool_id) is not int or not 0 < expected_pool_id < 2**63
+            or type(expected_target_ean) is not str or not re.fullmatch(r"[0-9]{13}", expected_target_ean)
+            or not valid_gtin(expected_target_ean) or expected_target_ean == source_ean):
+        raise IdentityUnavailable
+    body = {"source_ean": source_ean}
+    if guarded:
+        body.update(expected_quantity=expected_quantity, expected_pool_id=expected_pool_id,
+                    expected_target_ean=expected_target_ean)
     try:
         response = http.request("GET" if source_ean is None else "POST", url, headers=headers,
-                                **({"json": {"source_ean": source_ean}} if source_ean is not None else {}),
+                                **({"json": body} if source_ean is not None else {}),
                                 timeout_seconds=5, retries=0)
         if (response.status_code != 200 or response.headers.get("cache-control") != "no-store"
                 or response.headers.get("content-type", "").partition(";")[0] != "application/json"):
