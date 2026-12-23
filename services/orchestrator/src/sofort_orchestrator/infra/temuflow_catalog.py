@@ -1,6 +1,8 @@
 """Read only seller-scoped Temu taxonomy snapshots, never direct marketplace access."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -23,6 +25,61 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+# Observed draft-only evidence is distinct from the verified publication schema.
+_OBSERVED_CATEGORY = "12145"
+_OBSERVED_REQUIRED = {"1764971", "1764976", "1764972"}
+_OBSERVED_VERSION = "92ed1d21b5e937870a521e1813f89bdd90d34b46f82f31c8a3b62dc6c67fb4b7"
+# Hash the COMPLETE reviewed canonical JSON projection, including original observation time.
+_OBSERVED_PROJECTION_SHA256 = "904df09de9f7bc135acdd25470c7f38bb137a6af58d9ff4a23bdd7bf8a47aea0"
+
+
+class ObservedOption(_Model):
+    vid: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    label: str = Field(min_length=1, max_length=180)
+    parent_vids: list[str] | None = Field(max_length=100)
+
+
+class ObservedParentCondition(_Model):
+    parent_vids: list[str] = Field(min_length=1, max_length=100)
+    vids: list[str] = Field(min_length=1, max_length=1000)
+
+
+class ObservedShowCondition(_Model):
+    parent_ref_pid: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    parent_vids: list[str] = Field(min_length=1, max_length=100)
+
+
+class ObservedAttribute(_Model):
+    template_pid: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    property_pid: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    ref_pid: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    name: str = Field(min_length=1, max_length=180)
+    required: bool
+    property_value_type: int
+    control_type: int
+    show_type: int
+    input_kind: Literal["single_select", "unsupported"]
+    parent_template_pid: str | None = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    options: list[ObservedOption] | None = Field(max_length=1000)
+    parent_conditions: list[ObservedParentCondition] | None = Field(max_length=100)
+    show_condition: list[ObservedShowCondition] | None = Field(max_length=100)
+    units: None
+    min_value: str = Field(max_length=100)
+    max_value: str = Field(max_length=100)
+    value_precision: int
+    value_rule: int
+    choose_max_num: int
+
+
+class ObservedSchema(_Model):
+    status: Literal["OBSERVED_CONTRACT_UNVERIFIED"]
+    observed_version: Literal[_OBSERVED_VERSION]
+    observed_at: str = Field(min_length=20, max_length=40)
+    category_echo: bool
+    attributes: list[ObservedAttribute] = Field(min_length=1, max_length=200)
+    goods_spec_properties: None
+
+
 class Category(_Model):
     category_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
     name: str = Field(min_length=1, max_length=180)
@@ -30,6 +87,7 @@ class Category(_Model):
     selectable: bool
     draft_selectable: bool = False
     schema_version: str | None = Field(pattern=r"^[a-f0-9]{16}$")
+    observed_schema: ObservedSchema | None = None
 
 
 class Tree(_Model):
@@ -107,6 +165,79 @@ def assert_current_category_draft(schema: dict, draft, version: str) -> None:
             raise CategoryDraftInvalid("TEMUFLOW_CATEGORY_ATTRIBUTES_INVALID")
 
 
+def _observed_label(value: str) -> bool:
+    # Keep actual meaningful NBSPs, but reject control or formatting characters.
+    return bool(value.strip()) and value.replace("\u00a0", " ").isprintable()
+
+
+def _observed_ids(values: list[str], *, unique: bool = True) -> bool:
+    return (all(_CATEGORY.fullmatch(value) for value in values)
+            and (not unique or len(set(values)) == len(values)))
+
+
+def _validate_observed_schema(row: Category) -> None:
+    if "observed_schema" not in row.model_fields_set:
+        return
+    data = row.observed_schema
+    if (data is None or row.category_id != _OBSERVED_CATEGORY or row.selectable
+            or not row.draft_selectable or row.schema_version is not None
+            or not _fresh(data.observed_at)):
+        raise CatalogUnavailable
+    canonical = json.dumps(data.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":"),
+                           sort_keys=True, allow_nan=False).encode("ascii")
+    if hashlib.sha256(canonical).hexdigest() != _OBSERVED_PROJECTION_SHA256:
+        raise CatalogUnavailable
+    props = {item.template_pid: item for item in data.attributes}
+    if (len(props) != len(data.attributes)
+            or len({item.property_pid for item in data.attributes}) != len(props)
+            or len({item.ref_pid for item in data.attributes}) != len(props)
+            or {key for key, item in props.items() if item.required} != _OBSERVED_REQUIRED):
+        raise CatalogUnavailable
+    for item in data.attributes:
+        options = item.options or []
+        if (not _observed_label(item.name) or any(not _observed_label(o.label) for o in options)
+                or len({o.vid for o in options}) != len(options)
+                or item.required and (item.input_kind != "single_select"
+                    or len({o.label for o in options}) != len(options))
+                or item.input_kind == "single_select" and (
+                    item.property_value_type != 0 or item.control_type != 1
+                    or item.choose_max_num != 1 or not options or item.show_condition is not None)
+                or any(not _observed_ids(o.parent_vids or []) for o in options)):
+            raise CatalogUnavailable
+        parent = props.get(item.parent_template_pid or "")
+        if item.parent_template_pid is None:
+            if item.parent_conditions is not None or item.show_condition is not None or any(o.parent_vids is not None for o in options):
+                raise CatalogUnavailable
+        else:
+            if parent is None or parent is item:
+                raise CatalogUnavailable
+            parent_ids = {o.vid for o in parent.options or []}
+            conditions = item.parent_conditions or []
+            if any(not _observed_ids(c.parent_vids) or not _observed_ids(c.vids)
+                   or not set(c.parent_vids) <= parent_ids for c in conditions):
+                raise CatalogUnavailable
+            for option in options:
+                covered = {vid for condition in conditions if option.vid in condition.vids
+                           for vid in condition.parent_vids}
+                if not covered or covered != set(option.parent_vids or []) or not covered <= parent_ids:
+                    raise CatalogUnavailable
+            for condition in item.show_condition or []:
+                if (condition.parent_ref_pid != parent.ref_pid or not _observed_ids(condition.parent_vids)
+                        or not set(condition.parent_vids) <= parent_ids):
+                    raise CatalogUnavailable
+        seen = {item.template_pid}
+        while parent is not None:
+            if parent.template_pid in seen:
+                raise CatalogUnavailable
+            seen.add(parent.template_pid)
+            parent = props.get(parent.parent_template_pid or "")
+    # Only this reviewed required graph can render conditional draft controls.
+    if (props["1764971"].parent_template_pid is not None
+            or any(props[key].parent_template_pid != "1764971"
+                   for key in ("1764976", "1764972"))):
+        raise CatalogUnavailable
+
+
 def _validate_tree(tree: Tree) -> None:
     if tree.tree == "UNAVAILABLE":
         if tree.categories or tree.observed_at is not None or tree.tree_reason is None:
@@ -118,6 +249,7 @@ def _validate_tree(tree: Tree) -> None:
         raise CatalogUnavailable
     ancestors = {row.parent_id for row in rows.values() if row.parent_id is not None}
     for row in rows.values():
+        _validate_observed_schema(row)
         if (not row.name.isprintable() or row.selectable != (row.schema_version is not None)
                 or (row.selectable or row.draft_selectable) and row.category_id in ancestors
                 or row.selectable and "draft_selectable" in row.model_fields_set and not row.draft_selectable):
