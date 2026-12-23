@@ -4,7 +4,9 @@ import { useMemo, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { useLanguage } from "../use-labels";
 
-export type TemuCategory = { category_id: string; name: string; parent_id: string | null; selectable: boolean; draft_selectable?: boolean; schema_version: string | null };
+import type { ObservedSchema } from "./temu-observed-schema";
+
+export type TemuCategory = { category_id: string; name: string; parent_id: string | null; selectable: boolean; draft_selectable?: boolean; schema_version: string | null; observed_schema?: ObservedSchema };
 export type TemuAttribute = { key: string; name: string; required: boolean; control_type: number | null;
   allowed_values: Array<{id: string; value: string}>; units: unknown; depends_on: unknown;
   input_kind: "unsupported" | "single_select" };

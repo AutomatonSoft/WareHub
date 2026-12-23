@@ -29,3 +29,10 @@ test("unverified explicit leaf supports draft selection only", () => {
   assert.equal(verified(contradictory, rows), false);
   assert.equal(editable(contradictory, rows), false);
 });
+
+test("observed schema does not authorize selection even with complete draft attributes", () => {
+  const row = { category_id: "12145", parent_id: null, selectable: false, schema_version: null,
+    draft_selectable: true, observed_schema: {status: "OBSERVED_CONTRACT_UNVERIFIED"} };
+  assert.equal(editable(row, [row]), true);
+  assert.equal(verified(row, [row]), false);
+});

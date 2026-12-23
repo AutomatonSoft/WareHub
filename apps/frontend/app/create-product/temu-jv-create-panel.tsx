@@ -1,4 +1,6 @@
 "use client";
+import { TemuObservedFields } from "./temu-observed-fields";
+import { validObservedSchema } from "./temu-observed-schema";
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import type { TemuTileStatus } from "./publish-sites-dialog";
@@ -210,6 +212,9 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const selectedCategory = (categories ?? []).find(row => row.category_id === categoryId && isSelectableTemuCategory(row, categories ?? []));
   const draftOnlyCategory = (categories ?? []).some(row => row.category_id === categoryId
     && isDraftSelectableTemuCategory(row, categories ?? []) && !isSelectableTemuCategory(row, categories ?? []));
+  const observedSchema = draftOnlyCategory
+    ? (categories ?? []).find(row => row.category_id === categoryId)?.observed_schema
+    : undefined;
   const verifiedSchema = schema?.category_id === categoryId && schema.schema_version === selectedCategory?.schema_version ? schema : null;
   const required = verifiedSchema?.attributes.filter(attr => attr.required) ?? [];
   function attributeKind(attr: TemuAttribute): "select" | null {
@@ -494,7 +499,12 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
                 setCategoryId(id);
               }} />}
             <input type="hidden" name="category" value={selectedCategory?.category_id ?? ""} />
-            {categoryAccess === "eligible" && categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
+            {categoryAccess === "eligible" && categoryId && (draftOnlyCategory ? <>
+                <p role="status">{details.draftOnly}</p>
+                {observedSchema && validObservedSchema(observedSchema, categoryId) &&
+                  <TemuObservedFields schema={observedSchema} values={attributeValues}
+                    onValue={(key, value) => setAttributeValues(previous => ({...previous, [key]: value}))} />}
+              </>
               : schemaLoading ? <p role="status">{details.schemaLoading}</p>
               : !verifiedSchema ? <p role="status">{details.schemaUnavailable}</p>
               : <div className="space-y-2 md:col-span-2">

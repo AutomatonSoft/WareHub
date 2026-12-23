@@ -1,3 +1,4 @@
+import { validObservedSchema } from "./create-product/temu-observed-schema";
 import type { TemuAttribute, TemuCategory, TemuCategorySchema } from "./create-product/temu-category-picker";
 import { authorizedFetch } from "./client-api-shared";
 
@@ -100,7 +101,9 @@ function categoryRow(value: unknown): value is TemuCategory {
     && text(value.name) && (value.parent_id === null || typeof value.parent_id === "string" && TEMU_ID.test(value.parent_id))
     && typeof value.selectable === "boolean" && (value.schema_version === null || typeof value.schema_version === "string" && TEMU_SCHEMA_VERSION.test(value.schema_version))
     && value.selectable === (value.schema_version !== null)
-    && (value.draft_selectable === undefined || typeof value.draft_selectable === "boolean" && (!value.selectable || value.draft_selectable));
+    && (value.draft_selectable === undefined || typeof value.draft_selectable === "boolean" && (!value.selectable || value.draft_selectable))
+    && (!Object.hasOwn(value, "observed_schema") || value.selectable === false && value.draft_selectable === true
+      && value.schema_version === null && validObservedSchema(value.observed_schema, value.category_id));
 }
 
 export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: TemuCategory[]; observedAt: string } | null> {
