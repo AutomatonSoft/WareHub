@@ -62,18 +62,20 @@ test("TEMUFLOW requires a verified actor for queue submission and status polling
 });
 
 test("TEMUFLOW real UI is Stage-only and off unless explicitly enabled", async () => {
-  for (const [env, expected] of [
-    [{}, false],
-    [{ APP_ENV: "stage" }, false],
-    [{ APP_ENV: "prod", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1" }, false],
-    [{ APP_ENV: "stage", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1" }, true],
+  for (const [env, expected, authoring] of [
+    [{}, false, false],
+    [{ APP_ENV: "stage" }, false, false],
+    [{ APP_ENV: "prod", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1", TEMUFLOW_AUTHORING_DRAFT_ENABLED: "1" }, false, false],
+    [{ APP_ENV: "stage", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1" }, true, false],
+    [{ APP_ENV: "stage", TEMUFLOW_AUTHORING_DRAFT_ENABLED: "1" }, false, true],
+    [{ APP_ENV: "stage", TEMUFLOW_REAL_PENDING_UI_ENABLED: "1", TEMUFLOW_AUTHORING_DRAFT_ENABLED: "1" }, true, true],
   ]) {
     let upstreamCalls = 0;
     const proxy = loadProxy(async () => { upstreamCalls += 1; throw new Error("No upstream expected"); }, env);
     const nextUrl = { search: "" };
     const params = (...path) => ({ params: Promise.resolve({ path }) });
     const mode = await proxy.GET({ method: "GET", headers: new Headers(), nextUrl }, params("temuflow", "pending-ui-mode"));
-    assert.deepEqual(await mode.json(), { enabled: expected });
+    assert.deepEqual(await mode.json(), { enabled: expected, authoring_enabled: authoring });
     assert.equal(mode.headers.get("cache-control"), "no-store");
 
     const legacy = await proxy.POST({ method: "POST", headers: new Headers(), nextUrl, arrayBuffer: async () => new ArrayBuffer(0) }, params("temuflow", "42", "jobs"));
