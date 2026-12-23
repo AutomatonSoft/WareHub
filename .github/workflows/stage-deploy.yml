@@ -146,6 +146,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push ${{ matrix.name }} image
+        id: stage_image
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -155,6 +156,24 @@ jobs:
           tags: ${{ env.IMAGE_REF }}:${{ env.IMAGE_TAG }}
           cache-from: type=registry,ref=${{ env.IMAGE_REF }}:buildcache
           cache-to: type=registry,ref=${{ env.IMAGE_REF }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+
+      - name: Record exact orchestrator build digest
+        if: matrix.name == 'orchestrator'
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.stage_image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$IMAGE_DIGEST" > "$RUNNER_TEMP/stage-orchestrator-digest"
+      - name: Publish non-secret orchestrator build digest
+        if: matrix.name == 'orchestrator'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage-orchestrator-digest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stage-orchestrator-digest
+          if-no-files-found: error
+          retention-days: 1
 
   deploy:
     name: stage-deploy
@@ -265,12 +284,22 @@ jobs:
           printf '%s\n' "$STAGE_SSH_KEY_SECRET" > "$HOME/.ssh/stage_ssh_key"
           chmod 600 "$HOME/.ssh/stage_ssh_key"
 
+      - name: Retrieve exact orchestrator build digest
+        if: vars.STAGE_TEMU_CATALOG_READ_ENABLED == '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: stage-orchestrator-digest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stage-orchestrator-catalog-build
+
       - name: Create candidate bundle
         id: candidate
         shell: bash
         env:
           SHARED_ENV_FILE_SECRET: ${{ secrets.SHARED_ENV_FILE }}
           STAGE_ENV_FILE_SECRET: ${{ secrets.STAGE_ENV_FILE }}
+          STAGE_TEMU_CATALOG_KEY: ${{ secrets.STAGE_TEMU_CATALOG_KEY }}
+          CATALOG_READ_ENABLED_VALUE: ${{ vars.STAGE_TEMU_CATALOG_READ_ENABLED }}
+          CATALOG_EGRESS_PROBE_VALUE: ${{ vars.STAGE_TEMU_CATALOG_EGRESS_PROBE }}
           XL_MULTISITE_ENV_FILE_SECRET: ${{ secrets.XL_MULTISITE_ENV_FILE }}
           XLMOEBEL_DE_FTP_USER_SECRET: ${{ secrets.XLMOEBEL_DE_FTP_USER }}
           AFTERCOOL_USERNAME_SECRET: ${{ secrets.AFTERCOOL_USERNAME }}
@@ -309,6 +338,28 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+
+          # Never put the catalog key in global runtime env or candidate archive.
+          set +x
+          CATALOG_ENABLED=0
+          CATALOG_FILENAME=""
+          CATALOG_ORCHESTRATOR_DIGEST=""
+          if [[ "${CATALOG_READ_ENABLED_VALUE:-0}" == 1 && -n "${STAGE_TEMU_CATALOG_KEY:-}" ]]; then
+            [[ "$STAGE_TEMU_CATALOG_KEY" =~ ^[A-Za-z0-9_-]{43}$ ]] ||
+              { echo "Invalid Stage catalog key format." >&2; exit 1; }
+            [[ "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]{1,10}$ ]] ||
+              { echo "Invalid Stage catalog deployment identity." >&2; exit 1; }
+            CATALOG_ENABLED=1
+            CATALOG_FILENAME="key-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            CATALOG_ORCHESTRATOR_DIGEST="$(cat "$RUNNER_TEMP/stage-orchestrator-catalog-build/stage-orchestrator-digest")"
+            [[ "$CATALOG_ORCHESTRATOR_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              { echo "Unexpected Stage orchestrator build digest." >&2; exit 1; }
+          fi
+          unset STAGE_TEMU_CATALOG_KEY
+          CATALOG_EGRESS_PROBE=0
+          if [[ "$CATALOG_ENABLED" == 1 && "${CATALOG_EGRESS_PROBE_VALUE:-}" == 1 ]]; then
+            CATALOG_EGRESS_PROBE=1
+          fi
 
           temp_dir="$(mktemp -d)"
           candidate_dir="$temp_dir/candidate"
@@ -371,6 +422,40 @@ jobs:
             --output "$candidate_dir/.env"
           cp infra/deploy/stage/docker-compose.yml "$candidate_dir/docker-compose.yml"
 
+          python3 - "$candidate_dir/docker-compose.yml" "$CATALOG_ENABLED" "$CATALOG_FILENAME" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          path, enabled, filename = sys.argv[1:]
+          if enabled == "0" and not filename:
+              raise SystemExit(0)
+          if enabled != "1" or not re.fullmatch(r"key-[0-9]{1,20}-[0-9]{1,10}", filename):
+              raise SystemExit("Invalid Stage catalog candidate")
+          path = Path(path)
+          document = path.read_text()
+          def replace_exact(old, new):
+              global document
+              if document.count(old) != 1:
+                  raise SystemExit("Stage catalog compose anchor drift")
+              document = document.replace(old, new)
+          replace_exact('      TEMUFLOW_CATALOG_READ_ENABLED: "0"',
+                        '      TEMUFLOW_CATALOG_READ_ENABLED: "1"')
+          replace_exact('      TEMUFLOW_CATALOG_KEY_FILE: ""',
+                        '      TEMUFLOW_CATALOG_KEY_FILE: "/run/warehub/temu-catalog.key"')
+          replace_exact('      TEMUFLOW_CATALOG_JV_SELLER_ID: ""',
+                        '      TEMUFLOW_CATALOG_JV_SELLER_ID: "1"')
+          replace_exact('      - stage_orchestrator_data:/app/data',
+                        '      - stage_orchestrator_data:/app/data\n'
+                        '      - type: bind\n'
+                        f'        source: /opt/warehub/stage/.temu-catalog-keys/{filename}\n'
+                        '        target: /run/warehub/temu-catalog.key\n'
+                        '        read_only: true\n'
+                        '        bind:\n'
+                        '          create_host_path: false')
+          path.write_text(document)
+          PY
+
           image_keys=(
             BACKEND_IMAGE
             FRONTEND_IMAGE
@@ -408,6 +493,10 @@ jobs:
           {
             printf 'SOURCE_COMMIT_SHA=%s\n' "$GITHUB_SHA"
             printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG"
+            printf 'CATALOG_ENABLED=%s\n' "$CATALOG_ENABLED"
+            printf 'CATALOG_FILENAME=%s\n' "$CATALOG_FILENAME"
+            printf 'CATALOG_EGRESS_PROBE=%s\n' "$CATALOG_EGRESS_PROBE"
+            printf 'CATALOG_ORCHESTRATOR_DIGEST=%s\n' "$CATALOG_ORCHESTRATOR_DIGEST"
             printf 'BACKEND_REF=%s:%s\n' "$BACKEND_IMAGE" "$IMAGE_TAG"
             printf 'FRONTEND_REF=%s:%s\n' "$FRONTEND_IMAGE" "$IMAGE_TAG"
             printf 'GATEWAY_REF=%s:%s\n' "$GATEWAY_IMAGE" "$IMAGE_TAG"
@@ -483,13 +572,24 @@ jobs:
         env:
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGE_TEMU_CATALOG_KEY: ${{ secrets.STAGE_TEMU_CATALOG_KEY }}
+          CATALOG_READ_ENABLED_VALUE: ${{ vars.STAGE_TEMU_CATALOG_READ_ENABLED }}
         run: |
           set -euo pipefail
           candidate_dir="${{ steps.candidate.outputs.candidate_dir }}"
+          set +x
+          catalog_key=""
+          if [[ "${CATALOG_READ_ENABLED_VALUE:-0}" == 1 ]]; then
+            catalog_key="${STAGE_TEMU_CATALOG_KEY:-}"
+          fi
+          unset STAGE_TEMU_CATALOG_KEY
+          [[ -z "$catalog_key" || "$catalog_key" =~ ^[A-Za-z0-9_-]{43}$ ]] ||
+            { echo "Invalid Stage catalog key format." >&2; exit 1; }
 
           {
             printf '%s\n' "$GHCR_USERNAME"
             printf '%s\n' "$GHCR_TOKEN"
+            printf '%s\n' "$catalog_key"
             tar -C "$candidate_dir" -cf - .
           } | ssh \
             -o IdentitiesOnly=yes \
@@ -509,6 +609,9 @@ jobs:
 
           IFS= read -r GHCR_USERNAME
           IFS= read -r GHCR_TOKEN
+          set +x
+          IFS= read -r catalog_key
+          [[ -z "$catalog_key" || "$catalog_key" =~ ^[A-Za-z0-9_-]{43}$ ]] || { echo "Invalid Stage catalog key format." >&2; exit 1; }
 
           [ -n "${GHCR_USERNAME:-}" ] || { echo "GHCR username missing" >&2; exit 1; }
           [ -n "${GHCR_TOKEN:-}" ] || { echo "GHCR token missing" >&2; exit 1; }
@@ -603,6 +706,68 @@ jobs:
             echo "Stage deploy lock is already held." >&2
             exit 1
           fi
+
+          # Immutable protected key installed before promotion, under the Stage lock.
+          if [[ "${CATALOG_ENABLED:-}" == 1 ]]; then
+            [[ "$catalog_key" =~ ^[A-Za-z0-9_-]{43}$ &&
+               "${CATALOG_FILENAME:-}" =~ ^key-[0-9]{1,20}-[0-9]{1,10}$ ]] ||
+              { echo "Stage catalog candidate/key mismatch." >&2; exit 1; }
+            [[ "${CATALOG_ORCHESTRATOR_DIGEST:-}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              { echo "Missing Stage orchestrator build digest." >&2; exit 1; }
+            catalog_dir=/opt/warehub/stage/.temu-catalog-keys
+            [[ -d "$catalog_dir" && ! -L "$catalog_dir" &&
+               "$(stat -c "%u:%g:%a" "$catalog_dir")" == "0:0:700" ]] ||
+              { echo "Stage catalog root-owned directory must be provisioned by Ops." >&2; exit 1; }
+            catalog_image_ref="${ORCHESTRATOR_REF%:*}@$CATALOG_ORCHESTRATOR_DIGEST"
+            docker pull "$catalog_image_ref" >/dev/null
+            catalog_image_id="$(docker image inspect --format "{{.Id}}" "$catalog_image_ref")"
+            [[ "$catalog_image_id" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              { echo "Invalid pinned Stage orchestrator image." >&2; exit 1; }
+            catalog_install_code="$(cat << "PY"
+          import os
+          import re
+          import stat
+          import sys
+
+          def fail():
+              raise SystemExit("Stage catalog key installation refused")
+
+          try:
+              filename = sys.argv[1]
+              raw = sys.stdin.buffer.read(45)
+              if not re.fullmatch(r"key-[0-9]{1,20}-[0-9]{1,10}", filename) or not re.fullmatch(rb"[A-Za-z0-9_-]{43}\n", raw):
+                  fail()
+              directory = os.open("/stage-keys", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+              try:
+                  info = os.fstat(directory)
+                  if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+                      fail()
+                  fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory)
+                  with os.fdopen(fd, "wb") as handle:
+                      handle.write(raw)
+                      handle.flush()
+                      os.fsync(handle.fileno())
+                      info = os.fstat(handle.fileno())
+                      if (info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1
+                              or not stat.S_ISREG(info.st_mode) or info.st_size != 44):
+                          fail()
+                  os.fsync(directory)
+              finally:
+                  os.close(directory)
+          except (OSError, ValueError):
+              fail()
+          PY
+          )"
+            printf "%s\n" "$catalog_key" | docker run -i --name "warehub-stage-catalog-$CATALOG_FILENAME" --network none --read-only --log-driver none --pids-limit 32 --memory 128m \
+              --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+              --mount "type=bind,source=$catalog_dir,target=/stage-keys" \
+              --entrypoint python "$catalog_image_id" -I -S -B -c "$catalog_install_code" "$CATALOG_FILENAME"
+            unset catalog_install_code
+          elif [[ "${CATALOG_ENABLED:-}" != 0 || -n "${CATALOG_FILENAME:-}" || -n "${CATALOG_ORCHESTRATOR_DIGEST:-}" || -n "$catalog_key" ]]; then
+            echo "Stage catalog candidate/key mismatch." >&2
+            exit 1
+          fi
+          unset catalog_key
 
           STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
           BACKUP_DIR="$BACKUP_ROOT/stage-deploy-${STAMP}-${IMAGE_TAG}"
@@ -783,6 +948,83 @@ jobs:
             echo "Unexpected running project container count: expected=$EXPECTED_SERVICE_COUNT actual=$(count_lines "$running_ids")" >&2
             exit 1
           }
+
+          echo "=== VERIFY STAGE CATALOG CONFIGURATION ==="
+          orchestrator="$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=orchestrator" --format "{{.ID}}")"
+          if [[ ! "$orchestrator" =~ ^[a-f0-9]{12}$ ]]; then
+            echo "Stage catalog runtime mismatch." >&2
+            false
+          fi
+          if [[ "$CATALOG_ENABLED" == 1 && "$(docker inspect --format "{{.Image}}" "$orchestrator")" != "$catalog_image_id" ]]; then
+            echo "Stage orchestrator runtime disagrees with exact catalog build." >&2
+            false
+          fi
+          docker exec -i "$orchestrator" python -B - "$CATALOG_ENABLED" << "PY"
+          import http.client
+          import os
+          import stat
+          import sys
+
+          def fail():
+              raise SystemExit("Stage catalog configuration mismatch")
+
+          enabled = sys.argv[1]
+          if (os.getenv("APP_ENV") != "stage" or enabled not in ("0", "1")
+                  or os.getenv("TEMUFLOW_CATALOG_READ_ENABLED") != enabled):
+              fail()
+          path = os.getenv("TEMUFLOW_CATALOG_KEY_FILE", "")
+          seller = os.getenv("TEMUFLOW_CATALOG_JV_SELLER_ID", "")
+          if enabled == "1":
+              if path != "/run/warehub/temu-catalog.key" or seller != "1":
+                  fail()
+              try:
+                  info = os.stat(path, follow_symlinks=False)
+                  if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                          or stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1
+                          or info.st_size != 44):
+                      fail()
+                  if not os.statvfs(path).f_flag & os.ST_RDONLY:
+                      fail()
+              except OSError:
+                  fail()
+          elif path or seller:
+              fail()
+
+          # Unauthenticated exact route stops before identity/provider calls.
+          conn = http.client.HTTPConnection("127.0.0.1", 8011, timeout=5)
+          try:
+              conn.request("GET", "/api/v1/orchestrator/temuflow/catalog/categories")
+              if conn.getresponse().status != (401 if enabled == "1" else 503):
+                  fail()
+          finally:
+              conn.close()
+          print("Stage catalog metadata and unauthenticated route OK")
+          PY
+
+          # Deliberately opt-in, only the existing public TEMUFLOW health route.
+          # No key, no category/provider request; marker contains only CI run/attempt identity.
+          if [[ "${CATALOG_EGRESS_PROBE:-}" == 1 && "$CATALOG_ENABLED" == 1 ]]; then
+            docker exec -i "$orchestrator" python -B - "$CATALOG_FILENAME" << "PY"
+          import http.client
+          import re
+          import sys
+
+          marker = sys.argv[1]
+          if not re.fullmatch(r"key-[0-9]{1,20}-[0-9]{1,10}", marker):
+              raise SystemExit("Invalid Stage egress probe marker")
+          connection = http.client.HTTPSConnection("temuflow.automatonsoft.de", timeout=5)
+          try:
+              connection.request("GET", "/api/health/?warehub_stage_egress=" + marker)
+              if connection.getresponse().status != 200:
+                  raise SystemExit("Stage egress probe refused")
+          finally:
+              connection.close()
+          print("Stage egress health marker OK")
+          PY
+          elif [[ "${CATALOG_EGRESS_PROBE:-}" != 0 ]]; then
+            echo "Invalid Stage egress probe configuration." >&2
+            false
+          fi
 
           echo "=== WAIT PUBLIC HEALTH ==="
           check_url gateway "https://stagewarehub.automatonsoft.de/gateway/healthz" 200
