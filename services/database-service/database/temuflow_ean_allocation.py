@@ -6,7 +6,7 @@ from django.db.models import Q
 from django.db.models.functions import Trim
 from django.utils import timezone
 
-from .ean_ownership import EanOwnershipConflict, assert_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, observe_ean_availability, serialize_ean_ownership
+from .ean_ownership import EanOwnershipConflict, assert_ean_available, assert_temu_ean_available, canonical_gtin, ean_fields, gtin_aliases, normalized_ean, observe_ean_availability, serialize_ean_ownership
 from catalog_core.models import ImportedProduct
 from hood_service.models import HoodApiResponseJV, HoodApiResponseXL, HoodProductSnapshot
 from kaufland.models import KauflandPublication, Product as KauflandCatalogProduct
@@ -83,7 +83,11 @@ def _allocation_inputs(pilot, *, lock_rows):
 
 def _validate_allocation(pilot, row, proof, pool, *, check):
     kid_id = pilot.kid_id
-    check(pilot.source_ean, kid_id=kid_id)
+    # An authoritative KID may retain a legacy/shared source barcode. It
+    # is not the TEMU publication identity, so other catalogue owners do
+    # not prevent allocation. An allocated TEMU barcode still cannot be
+    # used as another KID's source. The caller holds both GTIN locks on write.
+    assert_temu_ean_available(pilot.source_ean, kid_id=kid_id)
     check(pilot.target_ean, kid_id=kid_id if proof else None)
     aliases_in_use = (EANPool.objects.annotate(bare_ean=Trim("ean"))
                       .filter(bare_ean__in=gtin_aliases(pilot.target_ean))
