@@ -8,7 +8,7 @@ from django.db import DatabaseError, OperationalError, connection, transaction
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .ean_ownership import normalized_ean
+from .ean_ownership import assert_temu_ean_available, normalized_ean
 from .models import EANPool, Ean, Kid, ProductAttributes, TemuEanAllocation
 from .marketplace_barcode_dispatch import bounded_stage_lock_wait, is_lock_timeout, parse_stage_barcode_pilot
 from .temuflow_ean_allocation import _assert_pool_ownership, _has_catalog_or_usage_alias, _target_is_distinct, allocate_warehub_temu_gtin, canonical_gtin, observe_pinned_allocation_eligibility
@@ -52,6 +52,7 @@ class TemuAllocatedInventoryAPIView(APIView):
             raise ValueError("Allocation snapshot no longer matches inventory")
         if not _target_is_distinct(row, canonical_gtin(proof.temu_ean)):
             raise ValueError("Target is no longer distinct")
+        assert_temu_ean_available(proof.source_ean, kid_id=kid)
         _assert_pool_ownership(proof.temu_ean, kid_id=kid)
         if _has_catalog_or_usage_alias(proof.temu_ean):
             raise ValueError("Allocated TEMU identity has a legacy catalogue conflict")
