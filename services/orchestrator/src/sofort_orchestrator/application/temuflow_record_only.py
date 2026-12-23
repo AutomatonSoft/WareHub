@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -19,6 +20,18 @@ from ..infra.temuflow_client import (
     _verified_readback, operation_request_fingerprint,
 )
 from ..infra.temuflow_system_claim import SystemIntakeClaim, SystemIntakeLedger
+
+
+log = logging.getLogger(__name__)
+
+
+def _diagnostic(stage: str, status: int | None = None) -> None:
+    """Log only locally defined stage labels and bounded HTTP status, never upstream data."""
+    if stage not in {"evidence_http", "evidence_transport", "evidence_payload",
+                     "evidence_schema", "evidence_exchange", "intake_gate", "employee_gate"}:
+        return
+    safe_status = status if type(status) is int and 100 <= status <= 599 else None
+    log.warning("TEMUFLOW_RECORD_ONLY_DIAGNOSTIC stage=%s status=%s", stage, safe_status)
 
 
 def _record_only_request(claim: SystemIntakeClaim, *, contract_version: str = "1.4.0") -> tuple[str, dict[str, str]]:
@@ -99,6 +112,8 @@ class RecordOnlyIntake:
                     if (method == "GET" and response.status_code != 200) or (
                         method == "POST" and response.status_code != 202
                     ):
+                        if path == self._evidence_path:
+                            _diagnostic("evidence_http", response.status_code)
                         raise TemuflowError(response.status_code, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED")
                     if response.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
                         raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED")
@@ -115,7 +130,13 @@ class RecordOnlyIntake:
                     if not isinstance(data, dict):
                         raise ValueError
                     return response.status_code, data
-        except (httpx.HTTPError, ValueError):
+        except httpx.HTTPError:
+            if path == self._evidence_path:
+                _diagnostic("evidence_transport")
+            raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED") from None
+        except ValueError:
+            if path == self._evidence_path:
+                _diagnostic("evidence_payload")
             raise TemuflowError(502, "TEMUFLOW_RECORD_ONLY_OUTCOME_UNVERIFIED") from None
 
     def evidence(self, *, readback_only: bool = False) -> AutomaticIntakeEvidence:
@@ -126,7 +147,11 @@ class RecordOnlyIntake:
             expected = (replace(self._binding, policy_version=payload.get("policy_version"))
                         if readback_only else self._binding)
             return decode_record_only_evidence(payload, expected=expected)
-        except (CapabilityUnverified, TemuflowError):
+        except CapabilityUnverified:
+            _diagnostic("evidence_schema")
+            raise TemuflowError(503, "TEMUFLOW_RECORD_ONLY_EVIDENCE_UNVERIFIED") from None
+        except TemuflowError as exc:
+            _diagnostic("evidence_exchange", exc.status)
             raise TemuflowError(503, "TEMUFLOW_RECORD_ONLY_EVIDENCE_UNVERIFIED") from None
 
     def send_first(
@@ -139,8 +164,10 @@ class RecordOnlyIntake:
         evidence = self.evidence()
         # A configured accepted target never opens a POST gate, even if both bits say true.
         if not evidence.intake_ready or evidence.ready or evidence.target is not None:
+            _diagnostic("intake_gate", 409)
             raise TemuflowError(409, "TEMUFLOW_RECORD_ONLY_INTAKE_NOT_AVAILABLE")
         if authorize_send() is not True:
+            _diagnostic("employee_gate", 403)
             raise TemuflowError(403, "WAREHUB_JV_EMPLOYEE_NOT_ELIGIBLE")
         claim = ledger.start_once(kid=kid, source_revision=source_revision,
                                   verified_current_digest=verified_current_digest, require_record_only=True)
