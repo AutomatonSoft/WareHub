@@ -1,0 +1,112 @@
+name: TEMU KID PostgreSQL regression
+
+on:
+  pull_request:
+    branches:
+      - stage
+    paths:
+      - '.github/workflows/temu-kid-postgres-regression.yml'
+      - 'services/database-service/database/temuflow_ean_allocation.py'
+      - 'services/database-service/database/temuflow_allocated_inventory.py'
+      - 'services/database-service/database/test_temuflow_shared_legacy_source.py'
+      - 'services/database-service/database/ean_ownership.py'
+      - 'services/database-service/database/marketplace_barcode_dispatch.py'
+      - 'services/database-service/database/models.py'
+      - 'services/database-service/database/kid_number_utils.py'
+      - 'services/database-service/**/migrations/**'
+      - 'services/database-service/catalog_core/models.py'
+      - 'services/database-service/otto_service/models.py'
+      - 'services/database-service/hood_service/models.py'
+      - 'services/database-service/kaufland/models.py'
+      - 'services/database-service/database_service/**'
+      - 'services/database-service/manage.py'
+      - 'services/database-service/requirements.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  database-temu-shared-source-postgres:
+    name: database-temu-shared-source-postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.repository == 'AutomatonSoft/WareHub' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: warehub_temu_ci
+          POSTGRES_USER: warehub_temu_ci
+          POSTGRES_PASSWORD: warehub_temu_ci_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U warehub_temu_ci -d warehub_temu_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: services/database-service
+    env:
+      APP_ENV: ci
+      DEBUG: "false"
+      SECRET_KEY: isolated-temu-ci-only-not-for-deploy
+      WAREHUB_LOCAL_DEV_ROOT_ENV_ACTIVE: "true"
+      DATABASE_URL: ""
+      EAN_MAP_DATABASE_URL: ""
+      POSTGRES_DB: warehub_temu_ci
+      POSTGRES_USER: warehub_temu_ci
+      POSTGRES_PASSWORD: warehub_temu_ci_only
+      POSTGRES_HOST: 127.0.0.1
+      WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED: "0"
+      WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install database-service dependencies
+        run: |
+          uv venv --python 3.13
+          uv pip install --python .venv/bin/python -r requirements.txt
+      - name: Verify fresh isolated PostgreSQL then run four targeted tests
+        shell: bash
+        env:
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python -B - <<'PY'
+          import os
+          os.environ["DJANGO_SETTINGS_MODULE"] = "database_service.settings"
+          import django
+          django.setup()
+          from django.db import connection
+          cfg = connection.settings_dict
+          name = "warehub_temu_ci"
+          if (connection.vendor != "postgresql" or cfg["NAME"] != name
+              or cfg["USER"] != name or cfg["HOST"] != "127.0.0.1"
+              or str(cfg["PORT"]) != os.environ["POSTGRES_PORT"]):
+              raise SystemExit("not the isolated CI database")
+          with connection.cursor() as cur:
+              cur.execute("SELECT current_database(), current_user, current_setting('server_version_num'), "
+                          "to_regclass('public.database_kid'), to_regclass('public.django_migrations'), "
+                          "EXISTS(SELECT 1 FROM pg_database WHERE datname = %s)", ["test_" + name])
+              db, user, version, kid, migrations, test_exists = cur.fetchone()
+              if (db != name or user != name or not 160000 <= int(version) < 170000
+                  or kid is not None or migrations is not None or test_exists):
+                  raise SystemExit("not a fresh isolated PostgreSQL 16 database")
+          PY
+          rc=0
+          result="$(.venv/bin/python manage.py test database.test_temuflow_shared_legacy_source \
+            --verbosity 2 --noinput --keepdb --no-color 2>&1)" || rc=$?
+          printf '%s\n' "$result"
+          (( rc == 0 )) || exit "$rc"
+          # Four actual tests, no skipped-test green result.
+          grep -Eq '^Ran 4 tests in ' <<< "$result"
+          grep -Fxq 'OK' <<< "$result"
