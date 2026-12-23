@@ -1,6 +1,8 @@
 """Read only seller-scoped Temu taxonomy snapshots, never direct marketplace access."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -27,6 +29,8 @@ class _Model(BaseModel):
 _OBSERVED_CATEGORY = "12145"
 _OBSERVED_REQUIRED = {"1764971", "1764976", "1764972"}
 _OBSERVED_VERSION = "92ed1d21b5e937870a521e1813f89bdd90d34b46f82f31c8a3b62dc6c67fb4b7"
+# Hash the COMPLETE reviewed canonical JSON projection, including original observation time.
+_OBSERVED_PROJECTION_SHA256 = "904df09de9f7bc135acdd25470c7f38bb137a6af58d9ff4a23bdd7bf8a47aea0"
 
 
 class ObservedOption(_Model):
@@ -178,6 +182,10 @@ def _validate_observed_schema(row: Category) -> None:
     if (data is None or row.category_id != _OBSERVED_CATEGORY or row.selectable
             or not row.draft_selectable or row.schema_version is not None
             or not _fresh(data.observed_at)):
+        raise CatalogUnavailable
+    canonical = json.dumps(data.model_dump(mode="json"), ensure_ascii=True, separators=(",", ":"),
+                           sort_keys=True, allow_nan=False).encode("ascii")
+    if hashlib.sha256(canonical).hexdigest() != _OBSERVED_PROJECTION_SHA256:
         raise CatalogUnavailable
     props = {item.template_pid: item for item in data.attributes}
     if (len(props) != len(data.attributes)

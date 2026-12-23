@@ -6,12 +6,13 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../app/create-product/temu-observed-schema.ts", import.meta.url), "utf8");
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-const context = {exports: {}};
+class ReceiptClock extends Date { static now() { return Date.parse("2026-12-23T06:07:14.871616+00:00"); } }
+const context = {exports: {}, Date: ReceiptClock};
 runInNewContext(code, context);
 const { validObservedSchema: valid, observedRequiredFields: fields } = context.exports;
-const fixture = JSON.parse(readFileSync(new URL("../../../services/orchestrator/tests/fixtures/temu_12145_observed_required.json", import.meta.url), "utf8"));
-// Actual observed property subset: only the test timestamp is renewed.
-const actual = () => ({...structuredClone(fixture), observed_at: new Date().toISOString()});
+const fixture = JSON.parse(readFileSync(new URL("../../../services/orchestrator/tests/fixtures/temu_12145_observed_template.json", import.meta.url), "utf8"));
+// Complete immutable observed projection. The local test clock is pinned to receipt time.
+const actual = () => structuredClone(fixture);
 const data = actual();
 const powerLabel = vid => data.attributes.find(row => row.template_pid === "1764971").options.find(opt => opt.vid === vid).label;
 const vids = (schema, values, key) => Array.from(fields(schema, values).find(row => row.attr.template_pid === key).options, o => o.vid);
@@ -52,4 +53,20 @@ test("unknown or duplicate dependency evidence is rejected", () => {
   const options = duplicate.attributes.find(row => row.template_pid === "1764971").options;
   options[1].label = options[0].label;
   assert.equal(valid(duplicate, "12145"), false);
+});
+
+test("same-version internally consistent parent tamper and partial projection are rejected", () => {
+  const bad = actual();
+  const plug = bad.attributes.find(row => row.template_pid === "1764976");
+  plug.options.forEach(o => o.parent_vids.push("36627"));
+  plug.parent_conditions[0].parent_vids.push("36627");
+  assert.equal(valid(bad, "12145"), false);
+  const missing = actual();
+  missing.attributes = missing.attributes.filter(row => row.required);
+  assert.equal(valid(missing, "12145"), false);
+  const label = actual();
+  label.attributes.find(row => row.template_pid === "1764971").options[0].label = "Different choice";
+  assert.equal(valid(label, "12145"), false);
+  assert.equal(valid({...data, category_echo: true}, "12145"), false);
+  assert.equal(valid({...data, observed_at:"2026-12-23T06:07:13.871616+00:00"}, "12145"), false);
 });

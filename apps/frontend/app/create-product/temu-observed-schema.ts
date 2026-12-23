@@ -3,6 +3,15 @@ const CATEGORY = "12145";
 const VERSION = "92ed1d21b5e937870a521e1813f89bdd90d34b46f82f31c8a3b62dc6c67fb4b7";
 const POWER = "1764971";
 const REQUIRED = [POWER, "1764976", "1764972"] as const;
+// Source-reviewed exact UI graph. The backend additionally pins the complete
+// canonical 15-property projection; the receipt version alone proves nothing.
+const OBSERVED_AT = "2026-12-23T06:07:14.871616+00:00";
+const PROPERTY_IDS = ["1764968","1764969","1764970","1764971","1764972","1764973","1764974","1764975","1764976","1764977","1764978","1764979","1764980","1764981","1764982"];
+const REQUIRED_EVIDENCE = [
+  ["1764971","1425","1561","Power Supply",null,0,0,"","",0,[["36626","Dry Battery Power",null],["36627","Use Without Electricity",null],["36781","Plug Powered",null],["61850","USB Charging (built-in Battery)",null],["61851","Solar Charging (built-in Battery)",null],["36791","USB Powered",null],["36782","Solar Charging",null]],null],
+  ["1764976","1404","1485","Plug Type","1764971",1,0,"","",0,[["399927","Type E Plug Socket",["36781"]],["199640","Type C Plug",["36781"]],["399928","Type F Plug Socket",["36781"]]],[[["36781"],["399925","399926","199640","399930","399927","399928","36262","55513","36263","46457","399929","72433","55495","55512","205775","199366","92626"]]]],
+  ["1764972","1155","1132","Operating Voltage","1764971",1,0,"","",0,[["36646","220V",["36781"]],["36647","230V",["36781"]],["36648","240V",["36781"]],["36649","110V (included)-240V (included)",["36781"]],["36205","220V (included)-240V (included)",["36781"]],["28317","≤36V",["36791"]]],[[["36791"],["28317"]],[["36781"],["46117","36646","36647","36648","36649","36650","36651","36204","36652","36205","63031","52830","52831"]]]],
+];
 const ID = /^[1-9][0-9]{0,18}$/;
 const observedAt = (value: unknown) => typeof value === "string"
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
@@ -69,11 +78,12 @@ export function validObservedSchema(value: unknown, categoryId: string): value i
   if (categoryId !== CATEGORY || !object(value) || !keys(value, ["status", "observed_version",
       "observed_at", "category_echo", "attributes", "goods_spec_properties"])
       || value.status !== "OBSERVED_CONTRACT_UNVERIFIED" || value.observed_version !== VERSION
-      || !observedAt(value.observed_at) || typeof value.category_echo !== "boolean" || value.goods_spec_properties !== null
+      || value.observed_at !== OBSERVED_AT || !observedAt(value.observed_at) || value.category_echo !== false || value.goods_spec_properties !== null
       || !Array.isArray(value.attributes) || value.attributes.length > 200 || !value.attributes.every(attribute)) return false;
   const attrs = value.attributes as ObservedAttribute[];
   const byId = new Map(attrs.map(attr => [attr.template_pid, attr]));
-  if (byId.size !== attrs.length || new Set(attrs.map(attr => attr.property_pid)).size !== attrs.length
+  if (JSON.stringify([...byId.keys()].sort()) !== JSON.stringify(PROPERTY_IDS)
+      || byId.size !== attrs.length || new Set(attrs.map(attr => attr.property_pid)).size !== attrs.length
       || new Set(attrs.map(attr => attr.ref_pid)).size !== attrs.length
       || attrs.filter(attr => attr.required).length !== REQUIRED.length
       || REQUIRED.some(key => !byId.get(key)?.required)) return false;
@@ -105,8 +115,14 @@ export function validObservedSchema(value: unknown, categoryId: string): value i
       ancestor = ancestor.parent_template_pid ? byId.get(ancestor.parent_template_pid) : null;
     }
   }
-  return byId.get(POWER)?.parent_template_pid === null
-    && REQUIRED.slice(1).every(key => byId.get(key)?.parent_template_pid === POWER);
+  const evidence = REQUIRED.map(key => {
+    const a = byId.get(key)!;
+    return [a.template_pid, a.property_pid, a.ref_pid, a.name, a.parent_template_pid,
+      a.show_type, a.value_rule, a.min_value, a.max_value, a.value_precision,
+      a.options?.map(o => [o.vid, o.label, o.parent_vids]),
+      a.parent_conditions?.map(c => [c.parent_vids, c.vids]) ?? null];
+  });
+  return JSON.stringify(evidence) === JSON.stringify(REQUIRED_EVIDENCE);
 }
 
 export function observedRequiredFields(schema: ObservedSchema, values: Record<string, string>) {
