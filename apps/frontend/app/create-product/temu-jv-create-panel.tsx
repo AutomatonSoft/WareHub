@@ -10,7 +10,7 @@ import { normalizePhotoList } from "../../components/inventory/inventory-table-u
 import { uploadProductImages } from "../../components/editor/product-image-api";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { categoryDetailsCopy, isSelectableTemuCategory, TemuCategoryPicker, type TemuAttribute, type TemuCategory, type TemuCategorySchema } from "./temu-category-picker";
+import { categoryDetailsCopy, isDraftSelectableTemuCategory, isSelectableTemuCategory, TemuCategoryPicker, type TemuAttribute, type TemuCategory, type TemuCategorySchema } from "./temu-category-picker";
 import { JvDescriptionEditor } from "./jv-description-editor";
 import { CreateProductImageGallery, type CreateProductGalleryItem } from "./create-product-image-gallery";
 import { normalizeHtmlToText } from "../../components/xljv/xljv-search-utils";
@@ -171,6 +171,8 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const [attributeValues, setAttributeValues] = useState<Record<string, string>>({});
   const details = categoryDetailsCopy(lang);
   const selectedCategory = (categories ?? []).find(row => row.category_id === categoryId && isSelectableTemuCategory(row, categories ?? []));
+  const draftOnlyCategory = (categories ?? []).some(row => row.category_id === categoryId
+    && isDraftSelectableTemuCategory(row, categories ?? []) && !isSelectableTemuCategory(row, categories ?? []));
   const verifiedSchema = schema?.category_id === categoryId && schema.schema_version === selectedCategory?.schema_version ? schema : null;
   const required = verifiedSchema?.attributes.filter(attr => attr.required) ?? [];
   function attributeKind(attr: TemuAttribute): "select" | null {
@@ -382,11 +384,13 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
             <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading}
               selected={categoryId} onSelect={id => {
                 setSchema(null);
+                setSchemaLoading(false);
                 setAttributeValues({});
                 setCategoryId(id);
               }} />
             <input type="hidden" name="category" value={selectedCategory?.category_id ?? ""} />
-            {categoryId && (schemaLoading ? <p role="status">{details.schemaLoading}</p>
+            {categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
+              : schemaLoading ? <p role="status">{details.schemaLoading}</p>
               : !verifiedSchema ? <p role="status">{details.schemaUnavailable}</p>
               : <div className="space-y-2 md:col-span-2">
                   {required.length > 0 && <div className="text-sm font-medium">{details.fields}</div>}
