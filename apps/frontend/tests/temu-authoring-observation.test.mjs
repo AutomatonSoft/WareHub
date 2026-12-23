@@ -62,3 +62,25 @@ test("the common chooser reports only observed blockers and never makes a draft 
   assert.equal(reason({ verifiedSchema: null }), "category");
   assert.equal(reason({}), "unavailable"); // actual eligibility is independently verified
 });
+
+test("category access distinguishes missing account, non-JV, checking and actual eligible state", () => {
+  const derive = (changes = {}) => evaluate("categoryAccess", { kidId: 4510, failed: false, snapshot: undefined, ...changes });
+  assert.equal(derive({ kidId: null }), "missingKid");
+  assert.equal(derive({ failed: true }), "failed");
+  assert.equal(derive(), "checking");
+  assert.equal(derive({ snapshot: { account: null } }), "missingAccount");
+  assert.equal(derive({ snapshot: { account: "" } }), "missingAccount");
+  assert.equal(derive({ snapshot: { account: "XL" } }), "jvOnly");
+  assert.equal(derive({ snapshot: { account: "JV" } }), "eligible");
+
+  const t = { missingKid: "missing kid", failed: "inventory failed", loading: "checking", categoryAccountMissing: "account missing", categoryJvOnly: "JV only" };
+  assert.equal(evaluate("categoryNotice", { categoryAccess: "missingAccount", t }), t.categoryAccountMissing);
+  assert.equal(evaluate("categoryNotice", { categoryAccess: "jvOnly", t }), t.categoryJvOnly);
+  assert.equal(evaluate("categoryNotice", { categoryAccess: "eligible", t }), null);
+  const catalog = { observedAt: "fresh", rows: [{ category_id: "1", draft_selectable: true, selectable: false }] };
+  for (const access of ["missingKid", "failed", "checking", "missingAccount", "jvOnly"]) {
+    assert.equal(evaluate("categories", { categoryAccess: access, catalog, isFreshTemuCatalogObservation: () => true }), null);
+  }
+  assert.equal(evaluate("categories", { categoryAccess: "eligible", catalog, isFreshTemuCatalogObservation: () => true }), catalog.rows);
+  assert.equal(evaluate("categories", { categoryAccess: "eligible", catalog, isFreshTemuCatalogObservation: () => false }), null);
+});

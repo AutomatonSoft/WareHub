@@ -300,6 +300,7 @@ jobs:
           STAGE_TEMU_CATALOG_KEY: ${{ secrets.STAGE_TEMU_CATALOG_KEY }}
           CATALOG_READ_ENABLED_VALUE: ${{ vars.STAGE_TEMU_CATALOG_READ_ENABLED }}
           CATALOG_EGRESS_PROBE_VALUE: ${{ vars.STAGE_TEMU_CATALOG_EGRESS_PROBE }}
+          AUTHORING_ENABLED_VALUE: ${{ vars.STAGE_TEMU_AUTHORING_DRAFT_ENABLED }}
           XL_MULTISITE_ENV_FILE_SECRET: ${{ secrets.XL_MULTISITE_ENV_FILE }}
           XLMOEBEL_DE_FTP_USER_SECRET: ${{ secrets.XLMOEBEL_DE_FTP_USER }}
           AFTERCOOL_USERNAME_SECRET: ${{ secrets.AFTERCOOL_USERNAME }}
@@ -359,6 +360,11 @@ jobs:
           CATALOG_EGRESS_PROBE=0
           if [[ "$CATALOG_ENABLED" == 1 && "${CATALOG_EGRESS_PROBE_VALUE:-}" == 1 ]]; then
             CATALOG_EGRESS_PROBE=1
+          fi
+
+          AUTHORING_ENABLED=0
+          if [[ "${AUTHORING_ENABLED_VALUE:-0}" == 1 ]]; then
+            AUTHORING_ENABLED=1
           fi
 
           temp_dir="$(mktemp -d)"
@@ -421,6 +427,19 @@ jobs:
             --override "$candidate_dir/.env.override" \
             --output "$candidate_dir/.env"
           cp infra/deploy/stage/docker-compose.yml "$candidate_dir/docker-compose.yml"
+
+          # Independent nonsecret Stage switch; explicit Compose values override env_file.
+          python3 - "$candidate_dir/docker-compose.yml" "$AUTHORING_ENABLED" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          enabled = sys.argv[2]
+          document = path.read_text()
+          old = '      TEMUFLOW_AUTHORING_DRAFT_ENABLED: "0"'
+          if enabled not in ("0", "1") or document.count(old) != 2:
+              raise SystemExit("Stage authoring compose anchor mismatch")
+          path.write_text(document.replace(old, f'      TEMUFLOW_AUTHORING_DRAFT_ENABLED: "{enabled}"'))
+          PY
 
           python3 - "$candidate_dir/docker-compose.yml" "$CATALOG_ENABLED" "$CATALOG_FILENAME" <<'PY'
           from pathlib import Path
@@ -494,6 +513,7 @@ jobs:
             printf 'SOURCE_COMMIT_SHA=%s\n' "$GITHUB_SHA"
             printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG"
             printf 'CATALOG_ENABLED=%s\n' "$CATALOG_ENABLED"
+            printf 'AUTHORING_ENABLED=%s\n' "$AUTHORING_ENABLED"
             printf 'CATALOG_FILENAME=%s\n' "$CATALOG_FILENAME"
             printf 'CATALOG_EGRESS_PROBE=%s\n' "$CATALOG_EGRESS_PROBE"
             printf 'CATALOG_ORCHESTRATOR_DIGEST=%s\n' "$CATALOG_ORCHESTRATOR_DIGEST"
@@ -705,6 +725,14 @@ jobs:
           if ! flock -n 9; then
             echo "Stage deploy lock is already held." >&2
             exit 1
+          fi
+
+          # Authoring must be explicitly provisioned before enabling. Existing files are never changed here.
+          [[ "${AUTHORING_ENABLED:-}" =~ ^[01]$ ]] || { echo "Invalid Stage authoring switch." >&2; exit 1; }
+          if [[ "$AUTHORING_ENABLED" == 1 ]]; then
+            current_orchestrator="$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=orchestrator" --format "{{.ID}}")"
+            [[ "$current_orchestrator" =~ ^[a-f0-9]{12}$ ]] || { echo "Stage authoring requires existing orchestrator." >&2; exit 1; }
+            docker exec "$current_orchestrator" python -B -m src.sofort_orchestrator.infra.temuflow_authoring_store --check
           fi
 
           # Immutable protected key installed before promotion, under the Stage lock.
@@ -1032,6 +1060,39 @@ jobs:
           check_url services "https://stagewarehub.automatonsoft.de/api/v1/services/healthz" 200
           check_url orchestrator "https://stagewarehub.automatonsoft.de/api/v1/orchestrator/healthz" 200
           check_url product-editor "https://stagewarehub.automatonsoft.de/product-editor" 307
+
+          echo "=== VERIFY STAGE AUTHORING CONFIGURATION ==="
+          frontend="$(docker ps --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=frontend" --format "{{.ID}}")"
+          [[ "$frontend" =~ ^[a-f0-9]{12}$ ]] || false
+          docker exec "$frontend" node -e "
+            const expected = process.argv[1];
+            if (process.env.APP_ENV !== \"stage\" || process.env.TEMUFLOW_AUTHORING_DRAFT_ENABLED !== expected) process.exit(1);
+            (async () => {
+              const base = \"http://127.0.0.1:8931/api/v1/orchestrator/temuflow/\";
+              const mode = await fetch(base + \"pending-ui-mode\", {redirect: \"manual\", signal: AbortSignal.timeout(5000)});
+              if (mode.status !== 200 || (await mode.json()).authoring_enabled !== (expected === \"1\")) process.exit(1);
+              const route = await fetch(base + \"1/authoring-draft\", {redirect: \"manual\", signal: AbortSignal.timeout(5000)});
+              if (route.status !== (expected === \"1\" ? 401 : 503)) process.exit(1);
+            })().catch(() => process.exit(1));
+          " "$AUTHORING_ENABLED"
+          docker exec -i "$orchestrator" python -B - "$AUTHORING_ENABLED" << "PY"
+          import http.client
+          import os
+          import sys
+          from contextlib import closing
+
+          expected = sys.argv[1]
+          if os.getenv("APP_ENV") != "stage" or os.getenv("TEMUFLOW_AUTHORING_DRAFT_ENABLED") != expected:
+              raise SystemExit("Stage authoring flag mismatch")
+          if expected == "1":
+              from src.sofort_orchestrator.infra.temuflow_authoring_store import STORE, verify_provisioned
+              verify_provisioned(STORE)
+          with closing(http.client.HTTPConnection("127.0.0.1", 8011, timeout=5)) as conn:
+              conn.request("GET", "/api/v1/orchestrator/temuflow/1/authoring-draft")
+              if conn.getresponse().status != (401 if expected == "1" else 503):
+                  raise SystemExit("Stage authoring route mismatch")
+          print("Stage authoring metadata and unauthenticated routes OK")
+          PY
 
           echo "=== VERIFY RUNNING IMAGE REFS ==="
           for service in backend frontend gateway mobile services telegram_notifier orchestrator; do

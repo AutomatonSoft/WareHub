@@ -67,7 +67,7 @@ export function submitTemuflowPendingIntake(kidId: number, ean: string, draft: o
 
 
 export function loadTemuflowPendingMode(signal: AbortSignal) {
-  return request<{ enabled: boolean }>(`${base}/pending-ui-mode`, { signal });
+  return request<{ enabled: boolean; authoring_enabled?: boolean }>(`${base}/pending-ui-mode`, { signal });
 }
 
 export function submitTemuV16PendingIntake(kidId: number, sourceEan: string, categorySchemaVersion: string, draft: object) {
@@ -138,4 +138,19 @@ export async function loadTemuCategorySchema(id: string, signal: AbortSignal): P
       || !value.attributes.every(attributeRow)
       || new Set(value.attributes.map(attr => attr.key)).size !== value.attributes.length) return null;
   return value as TemuCategorySchema;
+}
+
+export async function loadTemuAuthoringDraft(kidId: number, signal: AbortSignal) {
+  return request<{source_ean: string; revision: number; draft: unknown}>(`${base}/${kidId}/authoring-draft`, { signal }, false);
+}
+
+export async function saveTemuAuthoringDraft(kidId: number, sourceEan: string, expectedRevision: number,
+  draft: import("./create-product/temu-authoring-draft").TemuAuthoringDraft) {
+  const response = await authorizedFetch(`${base}/${kidId}/authoring-draft`, {
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source_ean: sourceEan, expected_revision: expectedRevision, draft }),
+  }, { retryOnUnauthorized: false });
+  if (response.status === 409) return { conflict: true } as const;
+  if (!response.ok) throw new Error("TEMUFLOW_AUTHORING_UNAVAILABLE");
+  return { conflict: false, ...await response.json() } as {conflict: false; source_ean: string; revision: number};
 }

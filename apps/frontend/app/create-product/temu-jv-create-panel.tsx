@@ -2,9 +2,11 @@
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import type { TemuTileStatus } from "./publish-sites-dialog";
-import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, submitTemuV16PendingIntake } from "../client-api-temuflow";
+import { isFreshTemuCatalogObservation, loadTemuCategorySchema, loadTemuCategories, loadTemuflowPendingMode, loadTemuAuthoringDraft, saveTemuAuthoringDraft, submitTemuV16PendingIntake } from "../client-api-temuflow";
 import { parseTemuV16CreateDraft, type TemuV16CreateDraft } from "./temu-v16-draft";
+import { AUTHORING_FIELDS, validTemuAuthoringDraft, type TemuAuthoringDraft } from "./temu-authoring-draft";
 import { useLanguage } from "../use-labels";
+import { readAuth } from "../client-api-shared";
 import { fetchInventoryRowsByKid } from "../../components/inventory/inventory-api";
 import { normalizePhotoList } from "../../components/inventory/inventory-table-utils";
 import { uploadProductImages } from "../../components/editor/product-image-api";
@@ -25,9 +27,18 @@ const labels = {
     inStock: "In-stock products only. The available quantity is verified separately before submission.",
     missingKid: "Open Create Product from a WareHub stock item first.", loading: "Checking WareHub…",
     jvOnly: "Only items whose WareHub account is JV can be sent through this tab.",
+    categoryAccountMissing: "This item has no WareHub account. TEMU categories are available only for JV items.",
+    categoryJvOnly: "TEMU categories are available only for JV items.",
     disabled: "TEMU submission is disabled on this environment.",
     pendingIdentity: "Submission is paused until the verified separate TEMU EAN allocation and contract are available.",
     failed: "WareHub could not verify this product. No submission was made.",
+    saveDraft: "Save draft in WareHub", loadDraft: "Load saved draft",
+    draftNote: "A draft is not submitted, allocated an EAN or published.",
+    draftSaved: "Draft saved in WareHub. Nothing submitted.", draftLoaded: "Saved draft loaded.",
+    draftNotFound: "No saved draft for this item.", draftError: "Draft could not be saved or loaded. Your entered fields are unchanged.",
+    draftConflict: "Draft has a newer saved revision. Your fields are unchanged; load the saved draft explicitly before saving again.",
+    draftPhoto: "Upload local photos before saving a draft. No draft was changed.",
+    draftReplace: "Replace the current TEMU fields with the saved draft?",
     submit: "Save TEMU request in WareHub", saved: "Saved in WareHub. Not accepted or published by TEMUFLOW yet.", notAllocated: "Not allocated", unknown: "Not verified",
   },
   ru: {
@@ -39,9 +50,18 @@ const labels = {
     inStock: "Только товары в наличии. Доступное количество проверяется отдельно перед отправкой.",
     missingKid: "Откройте создание товара из складского списка WareHub.", loading: "Проверка WareHub…",
     jvOnly: "В этой вкладке можно отправлять только товары аккаунта JV в WareHub.",
+    categoryAccountMissing: "У товара не указан аккаунт WareHub. Категории TEMU доступны только для товаров JV.",
+    categoryJvOnly: "Категории TEMU доступны только для товаров JV.",
     disabled: "Отправка в TEMU выключена на этом стенде.",
     pendingIdentity: "Отправка недоступна, пока не подтверждены отдельный EAN TEMU и контракт интеграции.",
     failed: "Не удалось проверить товар в WareHub. Ничего не отправлено.",
+    saveDraft: "Сохранить черновик", loadDraft: "Загрузить черновик",
+    draftNote: "Черновик не отправляется, EAN не выделяется, публикация не выполняется.",
+    draftSaved: "Черновик сохранён в WareHub. Ничего не отправлено.", draftLoaded: "Черновик загружен.",
+    draftNotFound: "Для этого товара нет сохранённого черновика.", draftError: "Не удалось сохранить или загрузить черновик. Введённые поля не изменены.",
+    draftConflict: "Есть более новая сохранённая версия. Поля не изменены; перед повторным сохранением явно загрузите черновик.",
+    draftPhoto: "Сначала загрузите локальные фотографии. Черновик не изменён.",
+    draftReplace: "Заменить текущие поля TEMU сохранённым черновиком?",
     submit: "Сохранить заявку TEMU в WareHub", saved: "Сохранено в WareHub. Приём и публикация TEMUFLOW ещё не подтверждены.", notAllocated: "Не выделен", unknown: "Не подтверждено",
   },
   de: {
@@ -53,9 +73,18 @@ const labels = {
     inStock: "Nur Lagerware. Die verfügbare Menge wird vor dem Senden separat geprüft.",
     missingKid: "Öffnen Sie die Produkterstellung aus der WareHub-Bestandsliste.", loading: "WareHub wird geprüft…",
     jvOnly: "Nur WareHub-Artikel des Kontos JV können über diesen Tab gesendet werden.",
+    categoryAccountMissing: "Dieser Artikel hat kein WareHub-Konto. TEMU-Kategorien sind nur für JV-Artikel verfügbar.",
+    categoryJvOnly: "TEMU-Kategorien sind nur für JV-Artikel verfügbar.",
     disabled: "Der TEMU-Versand ist in dieser Umgebung deaktiviert.",
     pendingIdentity: "Versand erst nach bestätigter separater TEMU-EAN und geprüftem Integrationsvertrag.",
     failed: "WareHub konnte den Artikel nicht prüfen. Es wurde nichts gesendet.",
+    saveDraft: "Entwurf in WareHub speichern", loadDraft: "Gespeicherten Entwurf laden",
+    draftNote: "Entwürfe werden nicht gesendet, keine EAN wird zugeteilt und nichts veröffentlicht.",
+    draftSaved: "Entwurf in WareHub gespeichert. Nichts gesendet.", draftLoaded: "Entwurf geladen.",
+    draftNotFound: "Kein gespeicherter Entwurf für diesen Artikel.", draftError: "Entwurf konnte nicht gespeichert oder geladen werden. Eingaben bleiben unverändert.",
+    draftConflict: "Es gibt eine neuere Version. Eingaben bleiben unverändert; laden Sie den Entwurf vor dem Speichern ausdrücklich.",
+    draftPhoto: "Laden Sie lokale Bilder zuerst hoch. Entwurf unverändert.",
+    draftReplace: "Aktuelle TEMU-Felder durch gespeicherten Entwurf ersetzen?",
     submit: "TEMU-Anfrage in WareHub vormerken", saved: "In WareHub gespeichert. Annahme und Veröffentlichung sind noch nicht bestätigt.", notAllocated: "Nicht zugeteilt", unknown: "Nicht bestätigt",
   },
 } as const;
@@ -135,10 +164,10 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   // cannot authorize file selection or submission before the effect rechecks.
   const observationEpoch = useMemo(() => ({ kidId, active, chooserOpen }), [kidId, active, chooserOpen]);
   const [observation, setObservation] = useState<{
-    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean;
+    epoch: typeof observationEpoch; snapshot?: Snapshot; mode?: boolean; authoringMode?: boolean; modeFailed?: boolean; failed?: boolean;
   }>();
   const currentObservation = observation?.epoch === observationEpoch ? observation : undefined;
-  const { snapshot, mode, modeFailed, failed = false } = currentObservation ?? {};
+  const { snapshot, mode, authoringMode, modeFailed, failed = false } = currentObservation ?? {};
   const [stockGallery, setStockGallery] = useState<{ kidId: number; photos: string[] }>();
   const [name, setName] = useState("");
   const [descriptionText, setDescription] = useState("");
@@ -163,11 +192,19 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const list = items ?? warehousePhotos.map(src => ({ id: src, src, isLocal: false }));
   const photoBlocked = list.some(photo => photo.isLocal || broken.has(photo.id));
   const [catalog, setCatalog] = useState<{ rows: TemuCategory[]; observedAt: string } | null>(null);
-  const categories = catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
+  const categoryAccess = kidId === null ? "missingKid" : failed ? "failed" : !snapshot ? "checking"
+    : snapshot.account == null || snapshot.account === "" ? "missingAccount"
+    : snapshot.account !== "JV" ? "jvOnly" : "eligible";
+  const categories = categoryAccess === "eligible" && catalog && isFreshTemuCatalogObservation(catalog.observedAt) ? catalog.rows : null;
   const [categoryLoading, setCategoryLoading] = useState(false);
+  const [categoryAttempted, setCategoryAttempted] = useState(false);
+  const categoryNotice = categoryAccess === "missingKid" ? t.missingKid : categoryAccess === "failed" ? t.failed
+    : categoryAccess === "checking" ? t.loading : categoryAccess === "missingAccount" ? t.categoryAccountMissing
+    : categoryAccess === "jvOnly" ? t.categoryJvOnly : null;
   const [categoryId, setCategoryId] = useState("");
   const [schema, setSchema] = useState<TemuCategorySchema | null>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaReload, setSchemaReload] = useState(0);
   const [attributeValues, setAttributeValues] = useState<Record<string, string>>({});
   const details = categoryDetailsCopy(lang);
   const selectedCategory = (categories ?? []).find(row => row.category_id === categoryId && isSelectableTemuCategory(row, categories ?? []));
@@ -197,12 +234,12 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
       draft: {...draft, ...(required.length ? { attributes: required.map(attr => ({key: attr.key, values: [attributeValues[attr.key].trim()]})) } : {})} };
   }
   function removePhoto(id: string) {
-    if (uploadsInFlight.current || kidId === null || busy) return;
+    if (draftInFlight.current || uploadsInFlight.current || kidId === null || busy) return;
     if (localPreviews.current.delete(id)) URL.revokeObjectURL(id);
     setItems(list.filter(photo => photo.id !== id));
   }
   async function addFiles(selection: FileList | null) {
-    if (!active || kidId === null || busy || uploadsInFlight.current) return;
+    if (!active || kidId === null || busy || draftInFlight.current || uploadsInFlight.current) return;
     const files = Array.from(selection ?? []);
     if (!files.length) return;
     if (files.length + list.length > 50 || files.reduce((sum, file) => sum + file.size, 0) > 25_000_000 || files.some(file =>
@@ -246,21 +283,27 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   const [result, setResult] = useState<string>();
   const [submissionUncertain, setSubmissionUncertain] = useState(false);
   const [allocatedEan, setAllocatedEan] = useState<string>();
+  const [savedDraft, setSavedDraft] = useState<{ actorId: string; sourceEan: string; revision: number }>();
+  const authoringActor = useRef<string | null>(null);
+  useEffect(() => { authoringActor.current = readAuth()?.user.id ?? null; }, []);
+  const [draftBusy, setDraftBusy] = useState(false);
+  const draftInFlight = useRef(false);
+  const [draftMessage, setDraftMessage] = useState<string>();
 
   useEffect(() => {
     const epoch = observationEpoch;
     if ((!epoch.active && !epoch.chooserOpen) || epoch.kidId === null) return;
     const exactKid = epoch.kidId;
     const stop = new AbortController();
-    function observe(next: { snapshot?: Snapshot; mode?: boolean; modeFailed?: boolean; failed?: boolean }) {
+    function observe(next: { snapshot?: Snapshot; mode?: boolean; authoringMode?: boolean; modeFailed?: boolean; failed?: boolean }) {
       if (!stop.signal.aborted) {
         setObservation(previous => ({
           ...(previous?.epoch === epoch ? previous : { epoch }), ...next,
         }));
       }
     }
-    void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true }))
-      .catch(() => observe({ mode: false, modeFailed: true }));
+    void loadTemuflowPendingMode(stop.signal).then(result => observe({ mode: result.enabled === true, authoringMode: result.authoring_enabled === true }))
+      .catch(() => observe({ mode: false, authoringMode: false, modeFailed: true }));
     void fetchInventoryRowsByKid(exactKid, 1).then(response => {
       if (stop.signal.aborted) return;
       const rows = Array.isArray(response) ? response : response.results ?? [];
@@ -291,7 +334,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     void loadTemuCategories(stop.signal).then(rows => {
       if (!stop.signal.aborted) setCatalog(rows);
     }).catch(() => { if (!stop.signal.aborted) setCatalog(null); })
-      .finally(() => { if (!stop.signal.aborted) setCategoryLoading(false); });
+      .finally(() => { if (!stop.signal.aborted) { setCategoryLoading(false); setCategoryAttempted(true); } });
     return () => stop.abort();
   }, [active, snapshot?.account, kidId]);
 
@@ -304,10 +347,11 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     }).catch(() => { if (!stop.signal.aborted) setSchema(null); })
       .finally(() => { if (!stop.signal.aborted) setSchemaLoading(false); });
     return () => stop.abort();
-  }, [active, categoryId, selectedCategory?.schema_version]);
+  }, [active, categoryId, selectedCategory?.schema_version, schemaReload]);
 
   const remoteUploadAllowed = active && snapshot?.account === "JV" && !failed;
-  const ready = (active || chooserOpen) && !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
+  const canAuthorDraft = active && authoringMode === true && !failed && kidId !== null && snapshot?.account === "JV" && !!snapshot.sourceEan;
+  const ready = (active || chooserOpen) && !draftBusy && !uploading && !failed && !submissionUncertain && !allocatedEan && !photoBlocked && knownAttributes && mode === true && snapshot?.account === "JV" && Boolean(snapshot?.sourceEan)
     && (snapshot?.quantity ?? 0) > 0;
   const chooserStatus: TemuTileStatus = kidId === null || failed || modeFailed ? "unavailable"
     : mode === false ? "disabled"
@@ -322,7 +366,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
 
   useImperativeHandle(draftHandle, () => ({
     capture: () => {
-      if (!ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
+      if (!ready || draftInFlight.current || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan || !formRef.current) return null;
       const capture = capturedDraft(formRef.current);
       return capture === null ? null : { kidId, sourceEan: snapshot.sourceEan, ...capture };
     },
@@ -331,9 +375,67 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
   if (kidId === null) return <p className="mt-4" role="status">{t.missingKid}</p>;
   const status = failed ? t.failed : !snapshot ? t.loading : snapshot.account !== "JV" ? t.jvOnly
     : mode ? (ready ? t.inStock : t.pendingIdentity) : t.disabled;
+  async function saveAuthoringDraft() {
+    if (!canAuthorDraft || kidId === null || !snapshot?.sourceEan || !formRef.current
+        || draftInFlight.current || submitting.current || uploadsInFlight.current) return;
+    const actorId = readAuth()?.user.id;
+    if (!actorId || authoringActor.current !== null && authoringActor.current !== actorId) { setDraftMessage(t.draftError); return; }
+    authoringActor.current = actorId;
+    const draftRevision = savedDraft?.actorId === actorId && savedDraft.sourceEan === snapshot.sourceEan ? savedDraft.revision : 0;
+    if (list.some(photo => photo.isLocal)) { setDraftMessage(t.draftPhoto); return; }
+    const form = new FormData(formRef.current);
+    const fields = Object.fromEntries(AUTHORING_FIELDS.map(field => [field, String(form.get(field) ?? "")])) as Record<typeof AUTHORING_FIELDS[number], string>;
+    const draft: TemuAuthoringDraft = { ...fields, title: name, description: descriptionText,
+      category_id: categoryId, photos: list.map(photo => photo.src), attribute_values: attributeValues };
+    if (!validTemuAuthoringDraft(draft)) { setDraftMessage(t.draftError); return; }
+    draftInFlight.current = true;
+    setDraftBusy(true);
+    try {
+      const reply = await saveTemuAuthoringDraft(kidId, snapshot.sourceEan, draftRevision, draft);
+      if (!mounted.current || readAuth()?.user.id !== actorId) return;
+      if (reply.conflict) { setDraftMessage(t.draftConflict); return; }
+      if (reply.source_ean !== snapshot.sourceEan || reply.revision !== draftRevision + 1) throw new Error();
+      setSavedDraft({ actorId, sourceEan: snapshot.sourceEan, revision: reply.revision });
+      setDraftMessage(t.draftSaved);
+    } catch { if (mounted.current) setDraftMessage(t.draftError); }
+    finally { draftInFlight.current = false; if (mounted.current) setDraftBusy(false); }
+  }
+
+  async function loadAuthoringDraft() {
+    if (!canAuthorDraft || kidId === null || !snapshot?.sourceEan || !formRef.current
+        || draftInFlight.current || submitting.current || uploadsInFlight.current) return;
+    const actorId = readAuth()?.user.id;
+    if (!actorId || authoringActor.current !== null && authoringActor.current !== actorId) { setDraftMessage(t.draftError); return; }
+    authoringActor.current = actorId;
+    if (!window.confirm(t.draftReplace)) return;
+    draftInFlight.current = true;
+    setDraftBusy(true);
+    const controller = new AbortController();
+    try {
+      const reply = await loadTemuAuthoringDraft(kidId, controller.signal);
+      if (!mounted.current || !formRef.current || readAuth()?.user.id !== actorId) return;
+      if (reply.source_ean !== snapshot.sourceEan || !Number.isSafeInteger(reply.revision) || reply.revision < 0) throw new Error();
+      if (reply.revision === 0 && reply.draft === null) { setDraftMessage(t.draftNotFound); return; }
+      if (reply.revision < 1 || !validTemuAuthoringDraft(reply.draft)) throw new Error();
+      const draft = reply.draft;
+      const controls = AUTHORING_FIELDS.map(field => formRef.current!.elements.namedItem(field));
+      if (controls.some(control => !(control instanceof HTMLInputElement || control instanceof HTMLSelectElement))) throw new Error();
+      controls.forEach((control, index) => {
+        if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) control.value = draft[AUTHORING_FIELDS[index]];
+      });
+      setName(draft.title); setDescription(draft.description);
+      setItems(draft.photos.map(src => ({id: src, src, isLocal: false})));
+      setActivePhoto(draft.photos[0] ?? ""); setBroken(new Set());
+      setCategoryId(draft.category_id); setAttributeValues(draft.attribute_values);
+      setSchema(null); setSchemaLoading(false); setSchemaReload(previous => previous + 1);
+      setSavedDraft({ actorId, sourceEan: snapshot.sourceEan, revision: reply.revision }); setDraftMessage(t.draftLoaded);
+    } catch { if (mounted.current) setDraftMessage(t.draftError); }
+    finally { draftInFlight.current = false; if (mounted.current) setDraftBusy(false); }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!active || !ready || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
+    if (!active || !ready || draftInFlight.current || uploadsInFlight.current || submitting.current || kidId === null || !snapshot?.sourceEan) return;
     const capture = capturedDraft(event.currentTarget);
     if (capture === null) {
       setResult(t.failed);
@@ -367,7 +469,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
       const section = (event.target as HTMLElement).closest("details");
       if (section) section.open = true;
     }}>
-      <fieldset disabled={busy} className="min-w-0">
+      <fieldset disabled={busy || draftBusy} className="min-w-0">
         <div className="flex min-w-0 flex-col items-start gap-4 xl:flex-row">
           <div className="grid w-full min-w-0 flex-1 gap-4 md:grid-cols-2">
             <label className="space-y-1">{t.sourceEan}<Input readOnly value={snapshot?.sourceEan ?? t.unknown} /></label>
@@ -376,20 +478,23 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
               <Input name="title" required maxLength={500} value={name} onChange={e => setName(e.target.value)} />
             </label>
             <div className="md:col-span-2">
-              {active && !busy
+              {active && !busy && !draftBusy
                 ? <TemuVisualDescription value={descriptionText} label={t.description} onChange={setDescription} />
                 : <p className="whitespace-pre-wrap">{descriptionText}</p>}
               <input type="hidden" name="description" value={descriptionText} />
             </div>
-            <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading}
+            {categoryNotice ? <div className="space-y-2 md:col-span-2">
+              <div className="text-sm font-medium">{t.category}</div>
+              <p role="status">{categoryNotice}</p>
+            </div> : <TemuCategoryPicker label={t.category} rows={categories} loading={categoryLoading || !categoryAttempted}
               selected={categoryId} onSelect={id => {
                 setSchema(null);
                 setSchemaLoading(false);
                 setAttributeValues({});
                 setCategoryId(id);
-              }} />
+              }} />}
             <input type="hidden" name="category" value={selectedCategory?.category_id ?? ""} />
-            {categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
+            {categoryAccess === "eligible" && categoryId && (draftOnlyCategory ? <p role="status">{details.draftOnly}</p>
               : schemaLoading ? <p role="status">{details.schemaLoading}</p>
               : !verifiedSchema ? <p role="status">{details.schemaUnavailable}</p>
               : <div className="space-y-2 md:col-span-2">
@@ -443,7 +548,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
               onImageError={id => setBroken(prev => prev.has(id) ? prev : new Set([...prev, id]))}
               onFilesSelected={files => void addFiles(files)}
               onMoveItem={(id, target) => {
-                if (busy || uploadsInFlight.current) return;
+                if (busy || draftInFlight.current || uploadsInFlight.current) return;
                 const from = list.findIndex(photo => photo.id === id), to = list.findIndex(photo => photo.id === target);
                 if (from < 0 || to < 0 || from === to) return;
                 const moved = [...list];
@@ -453,7 +558,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
             {warehousePhotos.some(src => !list.some(item => item.src === src) && !broken.has(src)) &&
               <Button type="button" variant="outline" disabled={uploading || list.length >= 50}
                 onClick={() => {
-                  if (uploadsInFlight.current) return;
+                  if (draftInFlight.current || uploadsInFlight.current) return;
                   const known = new Set(list.map(item => item.src));
                   const add = warehousePhotos.filter(src => !known.has(src) && !broken.has(src))
                     .slice(0, 50 - list.length).map(src => ({id: src, src, isLocal: false}));
@@ -465,7 +570,15 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
           </aside>
         </div>
       </fieldset>
-      <Button type="submit" disabled={!ready || busy}>{t.submit}</Button>
+      <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">{t.draftNote}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={!canAuthorDraft || busy || draftBusy || uploading} onClick={() => void saveAuthoringDraft()}>{t.saveDraft}</Button>
+          <Button type="button" variant="outline" disabled={!canAuthorDraft || busy || draftBusy || uploading} onClick={() => void loadAuthoringDraft()}>{t.loadDraft}</Button>
+          <Button type="submit" disabled={!ready || busy}>{t.submit}</Button>
+        </div>
+        {draftMessage && <p role="status">{draftMessage}</p>}
+      </div>
       {result && <p role="status">{result}</p>}
     </form>
   </section>;
