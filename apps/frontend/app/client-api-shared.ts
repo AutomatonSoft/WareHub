@@ -19,6 +19,8 @@ export const PRODUCT_DRAFTS_KEY = "sofortbot_product_drafts";
 
 let accessTokenMemory: string | null = null;
 let refreshPromise: Promise<AuthRecord | null> | null = null;
+let refreshController: AbortController | null = null;
+let authSessionVersion = 0;
 const AUTH_CHANGE_EVENT = "warehub-auth-change";
 
 export function parseError(payload: unknown, fallback: string): string {
@@ -94,19 +96,38 @@ export function readAuth(): AuthRecord | null {
   return { token: accessTokenMemory, user };
 }
 
+// Profile responses can return after a refresh or logout. They may update the
+// same actor's display metadata, never replace or resurrect an access token.
 export function saveAuth(token: string, user: AuthUser) {
+  const current = readAuth();
+  if (!token.trim() || !current || current.user.id !== user.id) return;
+  writeStoredUser(user);
+  notifyAuthChanged();
+}
+
+function invalidatePendingRefresh() {
+  authSessionVersion += 1;
+  refreshController?.abort();
+  refreshController = null;
+  refreshPromise = null;
+}
+
+export function getAuthSessionVersion(): number {
+  return authSessionVersion;
+}
+
+// Only the explicit successful login flow installs a new session identity.
+export function saveAuthenticatedSession(token: string, user: AuthUser) {
   const normalizedToken = token.trim();
-  if (accessTokenMemory && normalizedToken && accessTokenMemory !== normalizedToken) {
-    writeStoredUser(user);
-    notifyAuthChanged();
-    return;
-  }
-  accessTokenMemory = normalizedToken.length > 0 ? normalizedToken : accessTokenMemory;
+  if (!normalizedToken || !user?.id) throw new Error("Invalid authentication");
+  invalidatePendingRefresh();
+  accessTokenMemory = normalizedToken;
   writeStoredUser(user);
   notifyAuthChanged();
 }
 
 export function clearAuth() {
+  invalidatePendingRefresh();
   accessTokenMemory = null;
   if (typeof window === "undefined") {
     return;
@@ -123,29 +144,57 @@ export async function refreshAuthSession(apiBase: string = DEFAULT_API_BASE): Pr
     return refreshPromise;
   }
 
-  refreshPromise = (async () => {
+  const session = authSessionVersion;
+  const actorId = readStoredUser()?.id ?? null;
+  const tokenAtStart = accessTokenMemory;
+  const controller = new AbortController();
+  refreshController = controller;
+  const stillCurrent = () => authSessionVersion === session
+    && refreshController === controller && accessTokenMemory === tokenAtStart
+    && (readStoredUser()?.id ?? null) === actorId;
+
+  refreshPromise = Promise.resolve().then(async () => {
     try {
+      if (!stillCurrent()) return null;
       const response = await fetch(buildApiV1Url(apiBase, API_V1_ROUTES.auth.refresh), {
         method: "POST",
         cache: "no-store",
-        credentials: "include"
+        credentials: "include",
+        signal: controller.signal,
       });
 
+      if (!stillCurrent()) return null;
       if (!response.ok) {
         clearAuth();
         return null;
       }
 
       const payload = (await response.json()) as AuthRecord;
-      saveAuth(payload.token, payload.user);
-      return { token: payload.token, user: payload.user };
+      if (!stillCurrent()) return null;
+      if (typeof payload?.token !== "string" || !payload.token.trim()
+          || typeof payload.user?.id !== "string" || !payload.user.id
+          || (actorId !== null && payload.user.id !== actorId)) {
+        clearAuth();
+        return null;
+      }
+      // A trusted refresh response is the one place a rotated token replaces
+      // the current token within the same authenticated session.
+      const refreshedToken = payload.token.trim();
+      accessTokenMemory = refreshedToken;
+      writeStoredUser(payload.user);
+      notifyAuthChanged();
+      if (authSessionVersion !== session || accessTokenMemory !== refreshedToken) return null;
+      return { token: refreshedToken, user: payload.user };
     } catch {
-      clearAuth();
+      if (stillCurrent()) clearAuth();
       return null;
     } finally {
-      refreshPromise = null;
+      if (refreshController === controller) {
+        refreshController = null;
+        refreshPromise = null;
+      }
     }
-  })();
+  });
 
   return refreshPromise;
 }
@@ -169,6 +218,7 @@ export async function authorizedFetch(
 ): Promise<Response> {
   const authApiBase = options?.apiBase ?? DEFAULT_API_BASE;
   const retryOnUnauthorized = options?.retryOnUnauthorized ?? true;
+  const session = getAuthSessionVersion();
 
   const performRequest = async (token: string | null): Promise<Response> => {
     const headers = new Headers(init.headers);
@@ -189,15 +239,12 @@ export async function authorizedFetch(
   }
 
   let response = await performRequest(token);
-  if (response.status !== 401 || !retryOnUnauthorized) {
+  if (response.status !== 401 || !retryOnUnauthorized || getAuthSessionVersion() !== session) {
     return response;
   }
 
   const refreshed = await refreshAuthSession(authApiBase);
-  if (!refreshed?.token) {
-    clearAuth();
-    return response;
-  }
+  if (!refreshed?.token || getAuthSessionVersion() !== session) return response;
 
   return performRequest(refreshed.token);
 }

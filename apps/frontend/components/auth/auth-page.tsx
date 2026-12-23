@@ -16,7 +16,7 @@ import {
   DEFAULT_API_BASE,
   parseError,
   requestPasswordReset,
-  saveAuth
+  saveAuthenticatedSession
 } from "../../app/client-api";
 import { API_V1_ROUTES, buildApiV1Url } from "../../app/api-v1-routes";
 import { translateValidationErrorCode } from "../../app/forms/validation-feedback";
@@ -167,7 +167,7 @@ export function AuthPage({ mode }: { mode: AuthPageMode }) {
         };
       };
 
-      saveAuth(payload.token, payload.user);
+      saveAuthenticatedSession(payload.token, payload.user);
       await syncDatabaseServiceSession(payload.token).catch(() => false);
       router.replace("/profile");
     } catch {

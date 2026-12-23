@@ -24,7 +24,7 @@ for (const token of ["signed-in-token", null]) {
     const requests = [];
     const body = JSON.stringify({ ean: "4071489368819", command: { operation: "publish" } });
     await runInNewContext(compiled, {
-      Headers, DEFAULT_API_BASE: "/api/v1", getAccessToken: () => token,
+      Headers, DEFAULT_API_BASE: "/api/v1", getAuthSessionVersion: () => 0, getAccessToken: () => token,
       bootstrapAuthSession: async () => ({ token: "bootstrapped-token" }), createRequestId: () => "generated-id",
       url: "/api/v1/orchestrator/jobs", options: { method: "POST", headers: { "x-request-id": "original-id", "Content-Type": "application/json" }, body },
       fetch: async (url, init) => { requests.push({ url, init }); return { status: 200 }; },
@@ -42,7 +42,7 @@ test("expired authentication refreshes the token without changing submission ide
   const requests = [];
   const body = JSON.stringify({ ean: "4071489368819" });
   await runInNewContext(compiled, {
-    Headers, DEFAULT_API_BASE: "/api/v1", getAccessToken: () => "expired-token",
+    Headers, DEFAULT_API_BASE: "/api/v1", getAuthSessionVersion: () => 0, getAccessToken: () => "expired-token",
     refreshAuthSession: async () => ({ token: "refreshed-token" }),
     createRequestId: () => "generated-id", url: "/api/v1/orchestrator/jobs",
     options: { method: "POST", headers: { "x-request-id": "same-request", "idempotency-key": "same-submission" }, body },
