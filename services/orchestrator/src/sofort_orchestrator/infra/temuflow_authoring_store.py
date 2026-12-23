@@ -69,6 +69,14 @@ def _open(path: Path, *, read_only: bool):
         raise
 
 
+def verify_provisioned(path: Path):
+    """Metadata/schema only, no draft rows or writes."""
+    if stat.S_IMODE(path.parent.lstat().st_mode) != 0o700 or stat.S_IMODE(path.lstat().st_mode) != 0o600:
+        raise ValueError("Private draft storage unavailable")
+    with closing(_open(path, read_only=True)):
+        pass
+
+
 def _latest(db, identity):
     row = db.execute("SELECT revision,payload FROM temu_authoring_draft WHERE actor_id=? "
                      "AND kid_id=? AND source_ean=? ORDER BY revision DESC LIMIT 1", identity).fetchone()
@@ -100,8 +108,13 @@ def save(path: Path, identity, expected_revision: int, payload: dict):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Explicitly provision private Stage authoring drafts (no overwrite).")
-    parser.add_argument("--provision", action="store_true", required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("--provision", action="store_true")
+    operation.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if os.getenv("APP_ENV") != "stage":
         raise SystemExit("Stage only")
-    provision(STORE)
+    if args.provision:
+        provision(STORE)
+    else:
+        verify_provisioned(STORE)

@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 from pydantic import ValidationError
 
-from src.sofort_orchestrator.infra.temuflow_authoring_store import DraftConflict, load, provision, save
+from src.sofort_orchestrator.infra.temuflow_authoring_store import DraftConflict, load, provision, save, verify_provisioned
 from src.sofort_orchestrator.api.temuflow_authoring_routes import DraftWrite
 
 
@@ -75,3 +75,19 @@ def test_default_off_and_missing_auth_no_network(monkeypatch):
     assert response.status_code == 401 and response.headers["cache-control"] == "no-store"
     response = client.put(path, json={"source_ean": "4062292005305", "expected_revision": 0, "draft": draft()})
     assert response.status_code == 401 and response.headers["cache-control"] == "no-store"
+
+def test_provision_check_is_metadata_only():
+    path = Path(mkdtemp(prefix="warehub-authoring-provision-qa-")).resolve() / "drafts.sqlite3"
+    with pytest.raises(FileNotFoundError):
+        verify_provisioned(path)
+    provision(path)
+    identity = ("qa", 1, "4062292005305")
+    save(path, identity, 0, draft())
+    previous = path.read_bytes()
+    verify_provisioned(path)
+    assert path.read_bytes() == previous
+    assert load(path, identity) == (1, draft())
+    path.chmod(0o640)
+    with pytest.raises(ValueError):
+        verify_provisioned(path)
+    assert path.read_bytes() == previous
