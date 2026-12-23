@@ -11,7 +11,7 @@ Current open unsaved form is not recoverable by deploying this feature. Preserve
 
 ## Explicit Stage activation (operator runbook; separate approval required)
 
-Two phases: first deploy this exact reviewed source via Stage CI while repository variable
+Two mandatory phases: first deploy this exact reviewed source via Stage CI while repository variable
 `STAGE_TEMU_AUTHORING_DRAFT_ENABLED` is unset/0. Verify both unauthenticated routes
 are 503, mode reports false, and services healthy. Do not deploy over an open unsaved
 editor. No production configuration is added. The Stage workflow translates only the
@@ -30,8 +30,11 @@ must take place while both runtime switches are off.
 set -euo pipefail
 [ "$(id -u)" = 0 ]
 cd /opt/warehub/stage
-exec 9>/opt/warehub/.stage-deploy.lock
-flock -n 9
+lock=/opt/warehub/.stage-deploy.lock
+[[ -f "$lock" && ! -L "$lock" ]]
+[ "$(realpath "$(dirname "$lock")")" = /opt/warehub ]
+exec 9<"$lock"
+flock -xn 9
 expected_sha=REPLACE_WITH_REVIEWED_STAGE_SHA
 expected_image=REPLACE_WITH_REVIEWED_ORCHESTRATOR_IMAGE_ID
 [[ "$expected_sha" =~ ^[a-f0-9]{40}$ && "$expected_image" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -76,6 +79,6 @@ check requires the existing store/schema; runtime checks require both environmen
 values, mode response, both unauthenticated 401 routes and private store metadata.
 The checks do not read draft rows, create EANs, or invoke any provider. If any health
 check fails, existing Stage rollback restores previous Compose and env; keep the
-draft database. To disable, change the Stage variable to 0 and deploy; never delete
+draft database and reset the Stage repository variable to 0 before any future deploy. To disable, change the Stage variable to 0 and deploy; never delete
 the stored revisions. Authenticated save/load verification is a separate approved
 business operation, not part of these deployment probes.
