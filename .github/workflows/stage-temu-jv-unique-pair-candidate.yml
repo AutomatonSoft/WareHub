@@ -98,7 +98,7 @@ jobs:
           import django
           django.setup()
           from django.db import DatabaseError, connection, transaction
-          from django.db.models import Exists, Max, Min, OuterRef, Q
+          from django.db.models import Exists, OuterRef, Q
           from django.db.models.functions import Trim
           from database.ean_ownership import canonical_gtin, ean_fields, gtin_aliases
           from database.models import EANPool, Ean, EanStatus, TemuEanAllocation
@@ -123,7 +123,7 @@ jobs:
           PAGE_SIZE = 24
           MAX_PAGES = 4
           GATES = ("invalid", "existing_temu", "status_temu", "existing_allocation",
-                   "source_allocated", "other_owner")
+                   "source_allocated")
           counts = dict.fromkeys(GATES, 0)
 
           class ScanBudget(Exception):
@@ -157,24 +157,6 @@ jobs:
                   return "source_allocated"
               return None
 
-          def page_owners(aliases):
-              # Up to 96 alias values per source page. Group in SQL to avoid
-              # materializing an unbounded number of matching warehouse records.
-              owners = {}
-              if not aliases:
-                  return owners
-              for field in ean_fields(Ean):
-                  grouped = (Ean.objects.annotate(bare=Trim(field))
-                             .filter(bare__in=aliases).values("bare")
-                             .annotate(lo=Min("kid_id"), hi=Max("kid_id"))
-                             .order_by().values_list("bare", "lo", "hi"))
-                  for alias, lo, hi in grouped:
-                      if alias in owners:
-                          previous_lo, previous_hi = owners[alias]
-                          lo, hi = min(lo, previous_lo), max(hi, previous_hi)
-                      owners[alias] = (lo, hi)
-              return owners
-
           def find_source():
               base = Ean.objects.filter(
                   kid__account="JV", kid__archived=False,
@@ -196,20 +178,13 @@ jobs:
                   )[:PAGE_SIZE])
                   if not rows:
                       return None, True
-                  checked = [(row, source_gate(*row)) for row in rows]
-                  aliases = {alias for row, gate in checked if gate is None
-                             for alias in gtin_aliases(row[1])}
-                  owners = page_owners(aliases)
-                  # Only count rows in fully evaluated pages. A partial page
-                  # interrupted by the deadline contributes no misleading counts.
-                  for row, gate in checked:
-                      kid_id, source, quantity = row[:3]
+                  # Other KIDs may legitimately share this legacy source EAN.
+                  # The exact KID is authoritative; only its new TEMU target
+                  # must remain globally distinct.
+                  for row in rows:
+                      gate = source_gate(*row)
                       if gate is None:
-                          if any(owners.get(alias, (kid_id, kid_id)) != (kid_id, kid_id)
-                                 for alias in gtin_aliases(source)):
-                              gate = "other_owner"
-                          else:
-                              return (kid_id, source, quantity), False
+                          return row[:3], False
                       counts[gate] += 1
                   if len(rows) < PAGE_SIZE:
                       return None, True
@@ -276,7 +251,7 @@ jobs:
           REMOTE
           )" || rc=$?
           success='^status=200 kid=[1-9][0-9]{0,18} account=JV available_quantity=[1-9][0-9]{0,7} source_ean=[0-9]{13} pool_id=[1-9][0-9]{0,18} target_ean=[0-9]{13} local_clear=true$'
-          source_no_hit='^status=no_locally_clear_source examined=[0-9]{1,2} invalid=[0-9]{1,2} existing_temu=[0-9]{1,2} status_temu=[0-9]{1,2} existing_allocation=[0-9]{1,2} source_allocated=[0-9]{1,2} other_owner=[0-9]{1,2} exhausted=(true|false) budget=(true|false)$'
+          source_no_hit='^status=no_locally_clear_source examined=[0-9]{1,2} invalid=[0-9]{1,2} existing_temu=[0-9]{1,2} status_temu=[0-9]{1,2} existing_allocation=[0-9]{1,2} source_allocated=[0-9]{1,2} exhausted=(true|false) budget=(true|false)$'
           if (( rc == 0 )) && [[ "$result" =~ $success ]]; then
             printf '%s\n' "$result"
           elif (( rc != 0 )) && [[ "$result" =~ $source_no_hit ]]; then
