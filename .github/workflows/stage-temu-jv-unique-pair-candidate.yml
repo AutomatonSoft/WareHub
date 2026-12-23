@@ -86,6 +86,7 @@ jobs:
           [[ "$services" != "$postgres" ]] || fail stage_mismatch
           docker exec -i "$services" python -B - <<'PY'
           import os
+          from time import monotonic
 
           def fail(code):
               print(f"status={code}")
@@ -97,9 +98,9 @@ jobs:
           import django
           django.setup()
           from django.db import DatabaseError, connection, transaction
-          from django.db.models import Q
+          from django.db.models import Exists, Max, Min, OuterRef, Q
           from django.db.models.functions import Trim
-          from database.ean_ownership import canonical_gtin, ean_fields, gtin_aliases, normalized_ean
+          from database.ean_ownership import canonical_gtin, ean_fields, gtin_aliases
           from database.models import EANPool, Ean, EanStatus, TemuEanAllocation
           from database.temuflow_ean_allocation import _has_catalog_or_usage_alias, _target_is_distinct
 
@@ -119,6 +120,109 @@ jobs:
                   match |= Q(**{f"owned_{field}__in": gtin_aliases(value)})
               return owners.filter(match).exists()
 
+          PAGE_SIZE = 24
+          MAX_PAGES = 4
+          GATES = ("invalid", "existing_temu", "status_temu", "existing_allocation",
+                   "source_allocated", "other_owner")
+          counts = dict.fromkeys(GATES, 0)
+
+          class ScanBudget(Exception):
+              pass
+
+          started = monotonic()
+          deadline = started + 15
+          hard_deadline = started + 25
+
+          def enforce_deadline(execute, sql, params, many, context):
+              if monotonic() >= deadline:
+                  raise ScanBudget()
+              result = execute(sql, params, many, context)
+              if monotonic() >= deadline:
+                  raise ScanBudget()
+              return result
+
+          def source_gate(kid_id, source, quantity, existing_temu, status_temu,
+                          existing_allocation, source_allocated):
+              if (type(kid_id) is not int or not 0 < kid_id < 2**63
+                      or type(quantity) is not int or not 0 < quantity <= 10_000_000
+                      or canonical_gtin(source) is None):
+                  return "invalid"
+              if str(existing_temu or "").strip():
+                  return "existing_temu"
+              if status_temu:
+                  return "status_temu"
+              if existing_allocation:
+                  return "existing_allocation"
+              if source_allocated:
+                  return "source_allocated"
+              return None
+
+          def page_owners(aliases):
+              # Up to 96 alias values per source page. Group in SQL to avoid
+              # materializing an unbounded number of matching warehouse records.
+              owners = {}
+              if not aliases:
+                  return owners
+              for field in ean_fields(Ean):
+                  grouped = (Ean.objects.annotate(bare=Trim(field))
+                             .filter(bare__in=aliases).values("bare")
+                             .annotate(lo=Min("kid_id"), hi=Max("kid_id"))
+                             .order_by().values_list("bare", "lo", "hi"))
+                  for alias, lo, hi in grouped:
+                      if alias in owners:
+                          previous_lo, previous_hi = owners[alias]
+                          lo, hi = min(lo, previous_lo), max(hi, previous_hi)
+                      owners[alias] = (lo, hi)
+              return owners
+
+          def find_source():
+              base = Ean.objects.filter(
+                  kid__account="JV", kid__archived=False,
+                  kid__product_attributes__quantity__gt=0,
+                  kid__product_attributes__quantity__lte=10_000_000,
+                  main_ean_jv__regex=r"^[0-9]{13}$",
+              ).annotate(
+                  status_temu=Exists(EanStatus.objects.filter(ean_id=OuterRef("kid_id"), temu=True)),
+                  existing_allocation=Exists(TemuEanAllocation.objects.filter(kid_id=OuterRef("kid_id"))),
+                  source_allocated=Exists(TemuEanAllocation.objects.filter(
+                      temu_ean=OuterRef("main_ean_jv")).exclude(kid_id=OuterRef("kid_id"))),
+              )
+              before = None
+              for _ in range(MAX_PAGES):
+                  query = base if before is None else base.filter(kid_id__lt=before)
+                  rows = list(query.order_by("-kid_id").values_list(
+                      "kid_id", "main_ean_jv", "kid__product_attributes__quantity", "temu",
+                      "status_temu", "existing_allocation", "source_allocated",
+                  )[:PAGE_SIZE])
+                  if not rows:
+                      return None, True
+                  checked = [(row, source_gate(*row)) for row in rows]
+                  aliases = {alias for row, gate in checked if gate is None
+                             for alias in gtin_aliases(row[1])}
+                  owners = page_owners(aliases)
+                  # Only count rows in fully evaluated pages. A partial page
+                  # interrupted by the deadline contributes no misleading counts.
+                  for row, gate in checked:
+                      kid_id, source, quantity = row[:3]
+                      if gate is None:
+                          if any(owners.get(alias, (kid_id, kid_id)) != (kid_id, kid_id)
+                                 for alias in gtin_aliases(source)):
+                              gate = "other_owner"
+                          else:
+                              return (kid_id, source, quantity), False
+                      counts[gate] += 1
+                  if len(rows) < PAGE_SIZE:
+                      return None, True
+                  before = rows[-1][0]
+              return None, False
+
+          def no_source(exhausted, budget):
+              examined = sum(counts.values())
+              fields = " ".join(f"{name}={counts[name]}" for name in GATES)
+              print(f"status=no_locally_clear_source examined={examined} {fields} "
+                    f"exhausted={str(exhausted).lower()} budget={str(budget).lower()}")
+              raise SystemExit(1)
+
           selected = None
           try:
               with transaction.atomic():
@@ -127,48 +231,40 @@ jobs:
                       cursor.execute("SET LOCAL statement_timeout = '1500ms'")
                       cursor.execute("SET LOCAL lock_timeout = '200ms'")
                       cursor.execute("SET LOCAL idle_in_transaction_session_timeout = '5000ms'")
-                  # A fixed PK order and LIMIT bound the candidate sample. The
-                  # transaction timeouts also bound SQL work if joins or alias scans are slow.
-                  sources = list(Ean.objects.filter(
-                      kid__account="JV", kid__archived=False,
-                      kid__product_attributes__quantity__gt=0,
-                      kid__product_attributes__quantity__lte=10_000_000,
-                      main_ean_jv__regex=r"^[0-9]{13}$",
-                  ).order_by("-kid_id").values_list(
-                      "kid_id", "main_ean_jv", "kid__product_attributes__quantity", "temu",
-                  )[:24])
-                  for kid_id, source, quantity, existing_temu in sources:
-                      if (type(kid_id) is not int or not 0 < kid_id < 2**63
-                              or type(quantity) is not int or not 0 < quantity <= 10_000_000
-                              or canonical_gtin(source) is None or normalized_ean(existing_temu)
-                              or EanStatus.objects.filter(ean_id=kid_id, temu=True).exists()
-                              or TemuEanAllocation.objects.filter(kid_id=kid_id).exists()
-                              or other_owner(source, exclude_kid=kid_id)):
-                          continue
-                      break
-                  else:
-                      fail("no_locally_clear_source")
-                  row = Ean.objects.get(kid_id=kid_id)
-                  # The exact free-status predicate has an existing index.
-                  # Observe at most 32 rows; never expose rejected candidates.
-                  candidates = EANPool.objects.filter(
-                      status="free", reserved_by="", reserved_at__isnull=True, used_at__isnull=True,
-                      ean__regex=r"^[0-9]{13}$",
-                  ).order_by("pk").values_list("pk", "ean")[:32]
-                  for pool_id, value in candidates:
-                      target = canonical_gtin(value)
-                      if (target is None or target == canonical_gtin(source)
-                              or not _target_is_distinct(row, target) or other_owner(value)
-                              or EANPool.objects.annotate(code=Trim("ean")).filter(code__in=gtin_aliases(value))
-                                 .exclude(pk=pool_id).exists()
-                              or TemuEanAllocation.objects.annotate(code=Trim("temu_ean"))
-                                 .filter(Q(pool_id=pool_id) | Q(code__in=gtin_aliases(value))).exists()
-                              or _has_catalog_or_usage_alias(value)):
-                          continue
-                      selected = pool_id, value
-                      break
+                  with connection.execute_wrapper(enforce_deadline):
+                      try:
+                          candidate, exhausted = find_source()
+                      except ScanBudget:
+                          no_source(False, True)
+                      if candidate is None:
+                          no_source(exhausted, False)
+                      kid_id, source, quantity = candidate
+                      deadline = hard_deadline
+                      row = Ean.objects.get(kid_id=kid_id)
+                      # The exact free-status predicate has an existing index.
+                      # Observe at most 32 rows; never expose rejected candidates.
+                      candidates = EANPool.objects.filter(
+                          status="free", reserved_by="", reserved_at__isnull=True, used_at__isnull=True,
+                          ean__regex=r"^[0-9]{13}$",
+                      ).order_by("pk").values_list("pk", "ean")[:32]
+                      for pool_id, value in candidates:
+                          if monotonic() >= deadline:
+                              raise ScanBudget()
+                          target = canonical_gtin(value)
+                          if (target is None or target == canonical_gtin(source)
+                                  or not _target_is_distinct(row, target) or other_owner(value)
+                                  or EANPool.objects.annotate(code=Trim("ean")).filter(code__in=gtin_aliases(value))
+                                     .exclude(pk=pool_id).exists()
+                                  or TemuEanAllocation.objects.annotate(code=Trim("temu_ean"))
+                                     .filter(Q(pool_id=pool_id) | Q(code__in=gtin_aliases(value))).exists()
+                                  or _has_catalog_or_usage_alias(value)):
+                              continue
+                          selected = pool_id, value
+                          break
                   # Explicitly rollback this read-only snapshot even on success.
                   transaction.set_rollback(True)
+          except ScanBudget:
+              fail("target_budget")
           except DatabaseError:
               fail("read_unverified")
           if selected is None:
@@ -180,9 +276,13 @@ jobs:
           REMOTE
           )" || rc=$?
           success='^status=200 kid=[1-9][0-9]{0,18} account=JV available_quantity=[1-9][0-9]{0,7} source_ean=[0-9]{13} pool_id=[1-9][0-9]{0,18} target_ean=[0-9]{13} local_clear=true$'
+          source_no_hit='^status=no_locally_clear_source examined=[0-9]{1,2} invalid=[0-9]{1,2} existing_temu=[0-9]{1,2} status_temu=[0-9]{1,2} existing_allocation=[0-9]{1,2} source_allocated=[0-9]{1,2} other_owner=[0-9]{1,2} exhausted=(true|false) budget=(true|false)$'
           if (( rc == 0 )) && [[ "$result" =~ $success ]]; then
             printf '%s\n' "$result"
-          elif [[ "$result" =~ ^status=(stage_mismatch|stage_busy|configuration_unavailable|no_locally_clear_source|no_locally_clear_target|read_unverified)$ ]]; then
+          elif (( rc != 0 )) && [[ "$result" =~ $source_no_hit ]]; then
+            printf '%s\n' "$result"
+            exit 1
+          elif [[ "$result" =~ ^status=(stage_mismatch|stage_busy|configuration_unavailable|no_locally_clear_target|read_unverified|target_budget)$ ]]; then
             printf '%s\n' "$result"
             exit 1
           else
