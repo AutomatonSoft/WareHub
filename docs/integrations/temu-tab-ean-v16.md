@@ -9,7 +9,11 @@ stock fields are read-only and labelled recorded, not available for sale.
 
 The additive allocation model binds one WareHub JV KID, its exact current
 source EAN, one official imported pool entry, and the separate TEMU EAN to a
-server UUID. The private allocator is off by default and reachable only from the authenticated,
+server UUID. Multiple KIDs may have the same authoritative legacy source
+EAN; a new, globally distinct TEMU target EAN and allocation UUID are
+still required per KID. The source may not be another KID's allocated
+TEMU target. This does not authorize changing or duplicating catalogue
+EANs in any legacy write path. The private allocator is off by default and reachable only from the authenticated,
 owner-scoped pending flow when configured. It locks the authoritative source, quantity and
 allocation when called; the exact pool row checks checksum, GTIN14 alias
 collisions, and other EAN fields on the same item. The pending route verifies eligibility and the exact Stage KID before calling
