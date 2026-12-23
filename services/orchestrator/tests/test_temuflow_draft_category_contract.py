@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from sofort_orchestrator.infra.temuflow_catalog import CatalogUnavailable, Tree, _validate_tree
+from src.sofort_orchestrator.infra.temuflow_catalog import CatalogUnavailable, Tree, _validate_tree
 
 
 def tree(*, draft=None, selectable=False, version=None, draft_parent=False):
