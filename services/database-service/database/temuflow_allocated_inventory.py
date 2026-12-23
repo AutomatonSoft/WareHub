@@ -18,8 +18,26 @@ from .temuflow_views import TemuflowServicePermission
 class TemuAllocatedInventoryAPIView(APIView):
     permission_classes = [TemuflowServicePermission]
 
-    def _authorized(self, request, kid):
-        if (os.getenv("APP_ENV") != "stage" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1"
+    def _authorized(self, request, kid, *, existing_only=False):
+        if os.getenv("APP_ENV") != "stage":
+            return False
+        read_only = os.getenv("WAREHUB_TEMU_V16_ALLOCATED_READ_ONLY_ENABLED", "0")
+        if read_only == "1":
+            # Resume an already allocated intent without reopening any allocator
+            # or permanent-test gate. The existing snapshot still verifies the
+            # exact persisted allocation, reservation, identity and stock.
+            if not existing_only or any(os.getenv(flag, "0") != "0" for flag in (
+                "WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED",
+                "WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED",
+                "WAREHUB_TEMU_PERMANENT_HELD_TEST_ENABLED",
+            )):
+                return False
+            try:
+                if parse_stage_barcode_pilot(os.environ).kid_id != kid:
+                    return False
+            except ValueError:
+                return False
+        elif (read_only != "0" or os.getenv("WAREHUB_TEMU_EAN_ALLOCATOR_ENABLED") != "1"
                 or os.getenv("WAREHUB_TEMU_V16_BARCODE_GUARD_ENABLED") != "1"):
             return False
         # Same one-item owner boundary as the orchestrator; never accept a browser-supplied pin.
@@ -92,7 +110,7 @@ class TemuAllocatedInventoryAPIView(APIView):
 
     @transaction.atomic
     def get(self, request, pk):
-        if not self._authorized(request, pk):
+        if not self._authorized(request, pk, existing_only=True):
             return Response({"code": "TEMU_V16_ALLOCATION_DISABLED"}, status=403)
         try:
             with transaction.atomic():
