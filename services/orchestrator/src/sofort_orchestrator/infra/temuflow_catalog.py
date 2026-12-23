@@ -28,6 +28,7 @@ class Category(_Model):
     name: str = Field(min_length=1, max_length=180)
     parent_id: str | None = Field(pattern=r"^[1-9][0-9]{0,18}$")
     selectable: bool
+    draft_selectable: bool = False
     schema_version: str | None = Field(pattern=r"^[a-f0-9]{16}$")
 
 
@@ -118,7 +119,8 @@ def _validate_tree(tree: Tree) -> None:
     ancestors = {row.parent_id for row in rows.values() if row.parent_id is not None}
     for row in rows.values():
         if (not row.name.isprintable() or row.selectable != (row.schema_version is not None)
-                or row.selectable and row.category_id in ancestors):
+                or (row.selectable or row.draft_selectable) and row.category_id in ancestors
+                or row.selectable and "draft_selectable" in row.model_fields_set and not row.draft_selectable):
             raise CatalogUnavailable
         seen = {row.category_id}
         parent = row.parent_id
@@ -175,6 +177,7 @@ def read_catalog(*, key: str, seller_id: str, category_id: str | None = None) ->
             if data.category_id != category_id or not _fresh(data.observed_at):
                 raise CatalogUnavailable
             _validate_schema_fields(data)
-        return data.model_dump(exclude={"seller_id"})
+        # Preserve omission for legacy confirmed rows; explicit false means draft-ineligible.
+        return data.model_dump(exclude={"seller_id"}, exclude_unset=isinstance(data, Tree))
     except (httpx.HTTPError, ValidationError, ValueError):
         raise CatalogUnavailable from None

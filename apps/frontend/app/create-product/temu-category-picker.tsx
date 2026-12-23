@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { useLanguage } from "../use-labels";
 
-export type TemuCategory = { category_id: string; name: string; parent_id: string | null; selectable: boolean; schema_version: string | null };
+export type TemuCategory = { category_id: string; name: string; parent_id: string | null; selectable: boolean; draft_selectable?: boolean; schema_version: string | null };
 export type TemuAttribute = { key: string; name: string; required: boolean; control_type: number | null;
   allowed_values: Array<{id: string; value: string}>; units: unknown; depends_on: unknown;
   input_kind: "unsupported" | "single_select" };
@@ -17,22 +17,31 @@ export type TemuCategorySchema = {
 };
 
 const copy = {
-  en: { filter: "Search categories", choose: "Choose a category", loading: "Loading confirmed categories…",
-    unavailable: "Verified TEMU categories are unavailable. The draft stays editable.", empty: "No matching categories",
+  en: { filter: "Search categories", choose: "Choose a category", loading: "Loading TEMU categories…",
+    unavailable: "TEMU categories are unavailable. The draft stays editable.", empty: "No matching categories",
+    draftOnly: "Draft only — category requires verification before publication",
     fields: "Required category details", unsupported: "This category has required details whose rules are not verified.",
     schemaLoading: "Loading the category requirements…", schemaUnavailable: "Verified category requirements are unavailable." },
-  ru: { filter: "Поиск по категориям", choose: "Выберите категорию", loading: "Загрузка подтверждённых категорий…",
-    unavailable: "Подтверждённые категории TEMU недоступны. Черновик можно редактировать.", empty: "Нет подходящих категорий",
+  ru: { filter: "Поиск по категориям", choose: "Выберите категорию", loading: "Загрузка категорий TEMU…",
+    unavailable: "Категории TEMU недоступны. Черновик можно редактировать.", empty: "Нет подходящих категорий",
+    draftOnly: "Только черновик — категория требует проверки перед публикацией",
     fields: "Обязательные параметры категории", unsupported: "Не все правила обязательных параметров этой категории подтверждены.",
     schemaLoading: "Загрузка требований категории…", schemaUnavailable: "Подтверждённые требования категории недоступны." },
-  de: { filter: "Kategorien suchen", choose: "Kategorie auswählen", loading: "Bestätigte Kategorien werden geladen…",
-    unavailable: "Bestätigte TEMU-Kategorien sind nicht verfügbar. Der Entwurf kann bearbeitet werden.", empty: "Keine passenden Kategorien",
+  de: { filter: "Kategorien suchen", choose: "Kategorie auswählen", loading: "TEMU-Kategorien werden geladen…",
+    unavailable: "TEMU-Kategorien sind nicht verfügbar. Der Entwurf kann bearbeitet werden.", empty: "Keine passenden Kategorien",
+    draftOnly: "Nur Entwurf — Kategorie muss vor Veröffentlichung geprüft werden",
     fields: "Pflichtangaben der Kategorie", unsupported: "Nicht alle Regeln der Pflichtangaben sind bestätigt.",
     schemaLoading: "Kategorieanforderungen werden geladen…", schemaUnavailable: "Bestätigte Kategorieanforderungen sind nicht verfügbar." },
 } as const;
 
-export function isSelectableTemuCategory(row: TemuCategory, rows: TemuCategory[]) {
-  return row.selectable && Boolean(row.schema_version) && !rows.some(child => child.parent_id === row.category_id);
+export function isSelectableTemuCategory(row: TemuCategory, rows: TemuCategory[], parents?: ReadonlySet<string | null>) {
+  const isParent = parents ? parents.has(row.category_id) : rows.some(child => child.parent_id === row.category_id);
+  return row.selectable && row.draft_selectable !== false && Boolean(row.schema_version) && !isParent;
+}
+
+export function isDraftSelectableTemuCategory(row: TemuCategory, rows: TemuCategory[], parents?: ReadonlySet<string | null>) {
+  const isParent = parents ? parents.has(row.category_id) : rows.some(child => child.parent_id === row.category_id);
+  return !isParent && (isSelectableTemuCategory(row, rows, parents) || row.draft_selectable === true);
 }
 
 export function TemuCategoryPicker({ label, rows, loading, selected, onSelect }: {
@@ -56,8 +65,9 @@ export function TemuCategoryPicker({ label, rows, loading, selected, onSelect }:
     return names.join(" › ");
   }
   const q = query.trim().toLocaleLowerCase();
-  const matches = (rows ?? []).filter(row => row.selectable && row.schema_version && !parents.has(row.category_id))
-    .map(row => ({ id: row.category_id, name: path(row) })).filter(row => row.id === selected || row.name.toLocaleLowerCase().includes(q));
+  const matches = (rows ?? []).filter(row => isDraftSelectableTemuCategory(row, rows ?? [], parents))
+    .map(row => ({ id: row.category_id, name: path(row), verified: isSelectableTemuCategory(row, rows ?? [], parents) }))
+    .filter(row => row.id === selected || row.name.toLocaleLowerCase().includes(q));
   const options = [...matches.filter(row => row.id === selected), ...matches.filter(row => row.id !== selected).slice(0, 100)];
   return <div className="space-y-2 md:col-span-2">
     <div className="text-sm font-medium">{label}</div>
@@ -66,7 +76,7 @@ export function TemuCategoryPicker({ label, rows, loading, selected, onSelect }:
       <select aria-label={t.choose} value={selected} onChange={event => onSelect(event.target.value)}
         className="h-10 w-full rounded-[var(--radius-control)] border border-border bg-background px-3">
         <option value="">{options.length ? t.choose : t.empty}</option>
-        {options.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+        {options.map(row => <option key={row.id} value={row.id}>{row.name}{!row.verified ? ` (${t.draftOnly})` : ""}</option>)}
       </select>
     </>}
   </div>;

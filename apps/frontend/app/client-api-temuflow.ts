@@ -98,7 +98,9 @@ const obj = (value: unknown): value is Record<string, unknown> => Boolean(value 
 function categoryRow(value: unknown): value is TemuCategory {
   return obj(value) && typeof value.category_id === "string" && TEMU_ID.test(value.category_id)
     && text(value.name) && (value.parent_id === null || typeof value.parent_id === "string" && TEMU_ID.test(value.parent_id))
-    && typeof value.selectable === "boolean" && (value.schema_version === null || typeof value.schema_version === "string" && TEMU_SCHEMA_VERSION.test(value.schema_version));
+    && typeof value.selectable === "boolean" && (value.schema_version === null || typeof value.schema_version === "string" && TEMU_SCHEMA_VERSION.test(value.schema_version))
+    && value.selectable === (value.schema_version !== null)
+    && (value.draft_selectable === undefined || typeof value.draft_selectable === "boolean" && (!value.selectable || value.draft_selectable));
 }
 
 export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: TemuCategory[]; observedAt: string } | null> {
@@ -107,7 +109,10 @@ export async function loadTemuCategories(signal: AbortSignal): Promise<{ rows: T
       || typeof value.observed_at !== "string" || !Array.isArray(value.categories)
       || value.categories.length > 10000 || !value.categories.every(categoryRow)) return null;
   const rows = value.categories as TemuCategory[];
-  return new Set(rows.map(row => row.category_id)).size === rows.length ? { rows, observedAt: value.observed_at } : null;
+  const parents = new Set(rows.map(row => row.parent_id));
+  if (new Set(rows.map(row => row.category_id)).size !== rows.length
+      || rows.some(row => (row.selectable || row.draft_selectable) && parents.has(row.category_id))) return null;
+  return { rows, observedAt: value.observed_at };
 }
 
 function attributeRow(value: unknown): value is TemuAttribute {
