@@ -65,3 +65,18 @@ Current category12145's real observed attribute projection is required and
 checked, but seller eligibility, shipping and V3 origin contract remain
 unverified. Neither the normal verified schema endpoint nor publication
 gate is changed.
+
+
+## Stage backend restart protection
+
+A backend restart must not trigger an unrelated deletion. Stage startup now
+skips both the automatic inactive-intake purge and automatic orphan-photo
+cleanup scheduler regardless of their environment switch. Production and
+ordinary non-startup request behavior are unchanged. The existing
+SKIP_DB_MIGRATIONS=1 flag skips SQLx startup migration in Stage; no migration
+files change in this source fix. Ordinary Stage CI/CD still performs its
+existing migration checks and deployment; require read-only proof of zero
+pending migrations beforehand. The later isolated held-test service restart
+uses SKIP_DB_MIGRATIONS=1 after the same proof, with admin bootstrap disabled.
+Do not bypass standard CI/CD or execute schema changes for this test.
+No DELETE, cleanup, or migration was executed in this source change.
