@@ -1,6 +1,7 @@
 import { validObservedSchema } from "./create-product/temu-observed-schema";
 import type { TemuAttribute, TemuCategory, TemuCategorySchema } from "./create-product/temu-category-picker";
-import { authorizedFetch } from "./client-api-shared";
+import { authorizedFetch, DEFAULT_API_BASE, getAuthSessionVersion, readAuth } from "./client-api-shared";
+import { fetchCurrentUser } from "./client-api-auth";
 
 const base = "/api/v1/orchestrator/temuflow";
 
@@ -143,15 +144,36 @@ export async function loadTemuCategorySchema(id: string, signal: AbortSignal): P
   return value as TemuCategorySchema;
 }
 
-export async function loadTemuAuthoringDraft(kidId: number, signal: AbortSignal) {
+async function verifyAuthoringSession(actorId: string): Promise<number> {
+  const auth = readAuth();
+  const session = getAuthSessionVersion();
+  if (!auth || auth.user.id !== actorId) throw new Error("WAREHUB_AUTHORIZATION_REQUIRED");
+  // The normal read-only profile request refreshes an expired token. Never
+  // replay the draft write itself merely because authentication expired.
+  const verified = await fetchCurrentUser(DEFAULT_API_BASE, auth.token);
+  if (verified.id !== actorId || readAuth()?.user.id !== actorId || getAuthSessionVersion() !== session) {
+    throw new Error("WAREHUB_AUTHORIZATION_REQUIRED");
+  }
+  return session;
+}
+
+function requireAuthoringSession(actorId: string, session: number) {
+  if (readAuth()?.user.id !== actorId || getAuthSessionVersion() !== session) throw new Error("WAREHUB_AUTHORIZATION_REQUIRED");
+}
+
+export async function loadTemuAuthoringDraft(kidId: number, signal: AbortSignal, actorId: string) {
+  const session = await verifyAuthoringSession(actorId);
+  requireAuthoringSession(actorId, session);
   return request<{source_ean: string; revision: number; draft: unknown}>(`${base}/${kidId}/authoring-draft`, { signal }, false);
 }
 
 export async function saveTemuAuthoringDraft(kidId: number, sourceEan: string, expectedRevision: number,
-  draft: import("./create-product/temu-authoring-draft").TemuAuthoringDraft) {
+  draft: import("./create-product/temu-authoring-draft").TemuAuthoringDraft, actorId: string) {
+  const body = JSON.stringify({ source_ean: sourceEan, expected_revision: expectedRevision, draft });
+  const session = await verifyAuthoringSession(actorId);
+  requireAuthoringSession(actorId, session);
   const response = await authorizedFetch(`${base}/${kidId}/authoring-draft`, {
-    method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source_ean: sourceEan, expected_revision: expectedRevision, draft }),
+    method: "PUT", headers: { "Content-Type": "application/json" }, body,
   }, { retryOnUnauthorized: false });
   if (response.status === 409) return { conflict: true } as const;
   if (!response.ok) throw new Error("TEMUFLOW_AUTHORING_UNAVAILABLE");

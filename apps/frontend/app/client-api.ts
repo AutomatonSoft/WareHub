@@ -26,6 +26,7 @@ export {
   PRODUCT_DRAFTS_KEY,
   readAuth,
   saveAuth,
+  saveAuthenticatedSession,
   TOKEN_KEY,
   USER_KEY
 } from "./client-api-shared";

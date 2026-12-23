@@ -396,7 +396,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     draftInFlight.current = true;
     setDraftBusy(true);
     try {
-      const reply = await saveTemuAuthoringDraft(kidId, snapshot.sourceEan, draftRevision, draft);
+      const reply = await saveTemuAuthoringDraft(kidId, snapshot.sourceEan, draftRevision, draft, actorId);
       if (!mounted.current || readAuth()?.user.id !== actorId) return;
       if (reply.conflict) { setDraftMessage(t.draftConflict); return; }
       if (reply.source_ean !== snapshot.sourceEan || reply.revision !== draftRevision + 1) throw new Error();
@@ -417,7 +417,7 @@ export function TemuJvCreatePanel({ kidId, active, chooserOpen = false, onVerifi
     setDraftBusy(true);
     const controller = new AbortController();
     try {
-      const reply = await loadTemuAuthoringDraft(kidId, controller.signal);
+      const reply = await loadTemuAuthoringDraft(kidId, controller.signal, actorId);
       if (!mounted.current || !formRef.current || readAuth()?.user.id !== actorId) return;
       if (reply.source_ean !== snapshot.sourceEan || !Number.isSafeInteger(reply.revision) || reply.revision < 0) throw new Error();
       if (reply.revision === 0 && reply.draft === null) { setDraftMessage(t.draftNotFound); return; }
