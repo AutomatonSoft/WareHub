@@ -8,6 +8,7 @@ use tokio::time::{interval, sleep, Duration, MissedTickBehavior};
 use tracing::{error, info, warn};
 
 include!("app_modules.rs");
+mod startup_policy;
 
 fn load_local_env() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -50,13 +51,9 @@ async fn main() {
         .filter(|value| *value >= 50)
         .unwrap_or(1000);
 
-    let skip_db_migrations = env::var("SKIP_DB_MIGRATIONS")
-        .ok()
-        .map(|raw| {
-            let normalized = raw.trim().to_ascii_lowercase();
-            matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
-        })
-        .unwrap_or_else(|| matches!(app_env.as_str(), "dev" | "local"));
+    let migration_flag = env::var("SKIP_DB_MIGRATIONS").ok();
+    let skip_db_migrations =
+        startup_policy::skip_db_migrations(&app_env, migration_flag.as_deref());
 
     let db = connect_postgres_with_retry(
         &postgres_connection_target,
@@ -86,7 +83,11 @@ async fn main() {
             .await
             .expect("failed to run database migrations");
     }
-    let _ = purge_expired_inactive_intakes(&db).await;
+    if startup_policy::automatic_cleanup_allowed(&app_env, true) {
+        let _ = purge_expired_inactive_intakes(&db).await;
+    } else {
+        info!("Stage automatic startup intake purge is disabled");
+    }
 
     ensure_admin_account(&db).await;
 
@@ -245,7 +246,7 @@ fn setup_tracing() {
 
 fn spawn_orphan_photo_cleanup_task(state: AppState) {
     let enabled = env_flag("AUTO_ORPHAN_PHOTO_CLEANUP_ENABLED", true);
-    if !enabled {
+    if !startup_policy::automatic_cleanup_allowed(&state.app_env, enabled) {
         return;
     }
 
