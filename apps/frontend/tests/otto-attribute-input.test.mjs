@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
-import { getOttoAttributeChoices, normalizeOttoAttributeValues } from "../app/create-product/otto-create-product-model.mjs";
+import { getOttoAttributeChoices, getOttoAttributeImportance, normalizeOttoAttributeValues, normalizeOttoFeatureRelevance } from "../app/create-product/otto-create-product-model.mjs";
 
 function extractFunctions(path, names) {
   const source = readFileSync(new URL(path, import.meta.url), "utf8");
@@ -89,4 +89,18 @@ test("actual Product Editor mapper sends audience values separately and gender l
     { name: "Geschlecht", values: ["neutral"] },
     { name: "Zielgruppe", values: ["Erwachsene", "Jugendliche"] },
   ]);
+});
+
+
+test("actual OTTO taxonomy normalizer preserves legal string and array without making HIGH required", () => {
+  const code = extractFunctions("../app/create-product/otto-categories-api.ts", ["normalizeAttribute"]);
+  const input = [
+    { attributeId: "1", name: "Breite", relevance: "HIGH" },
+    { attributeId: "2", name: "Warnhinweise", relevance: "LOW", featureRelevance: "LEGAL" },
+    { attributeId: "3", name: "Sicherheit", relevance: "HIGH", featureRelevance: ["QUALITY", "LEGAL"] },
+    { attributeId: "4", name: "Sonstige", relevance: "MEDIUM", featureRelevance: { value: "LEGAL" } },
+  ];
+  const normalized = runInNewContext(ts.transpileModule(`${code}\ninput.map(normalizeAttribute);`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, { input, normalizeOttoFeatureRelevance });
+  assert.deepEqual(Array.from(normalized, getOttoAttributeImportance), ["recommended", "required", "required", "optional"]);
+  assert.deepEqual(Array.from(normalized[2].featureRelevance), ["QUALITY", "LEGAL"]);
 });

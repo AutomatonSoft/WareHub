@@ -85,11 +85,23 @@ export function applyOttoAttributeSuggestions(draft, productAttributes, suggesti
   return { draft: next, applied };
 }
 
+// OTTO separates quality relevance (HIGH) from legal requirements.
+export function normalizeOttoFeatureRelevance(value) {
+  const entries = Array.isArray(value) ? value : [value];
+  return [...new Set(entries.filter((entry) => typeof entry === "string")
+    .map((entry) => entry.trim().toUpperCase()).filter(Boolean))];
+}
+
+export function getOttoAttributeImportance(attribute) {
+  if (normalizeOttoFeatureRelevance(attribute?.featureRelevance).includes("LEGAL")) return "required";
+  return attribute?.relevance === "HIGH" ? "recommended" : "optional";
+}
+
 export function applyOttoDefaultAttributes(draft, productAttributes, attributes) {
   const source = normalizeOttoProductAttributes(productAttributes);
   let next = draft;
   for (const attribute of attributes) {
-    if (!attribute.defaultValue && attribute.relevance !== "HIGH") continue;
+    if (!attribute.defaultValue && getOttoAttributeImportance(attribute) === "optional") continue;
     const existing = source.find((item) => item.id === attribute.id || item.label.toLocaleLowerCase() === attribute.name.toLocaleLowerCase());
     if (existing && !attribute.defaultValue) continue;
     const id = existing?.id ?? attribute.id;
@@ -126,7 +138,8 @@ export function buildOttoPayloadAttributes({ productAttributes, additionalAttrib
     const name = text(attributeNames?.[attributeId]);
     const normalizedValue = text(value);
     if (!name || !normalizedValue) continue;
-    attributesByName.set(name.toLocaleLowerCase(), { name, values: normalizeOttoAttributeValues(name, normalizedValue) });
+    const selectedValues = normalizeOttoAttributeValues(name, normalizedValue);
+    if (selectedValues.length) attributesByName.set(name.toLocaleLowerCase(), { name, values: selectedValues });
   }
 
   return Array.from(attributesByName.values());

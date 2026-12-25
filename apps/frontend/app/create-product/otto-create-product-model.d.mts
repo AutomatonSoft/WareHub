@@ -10,13 +10,15 @@ export type OttoPayloadAttribute = {
 };
 
 export function normalizeOttoProductAttributes(value: unknown): OttoNormalizedProductAttribute[];
+export function normalizeOttoFeatureRelevance(value: unknown): string[];
+export function getOttoAttributeImportance(attribute?: { relevance?: string; featureRelevance?: unknown }): "required" | "recommended" | "optional";
 
 export function applyOttoDefaultAttributes<T extends {
   additionalAttributes: Record<string, string>;
   attributeOverrides: Record<string, string>;
   attributeNames: Record<string, string>;
   removedAttributeIds: string[];
-}>(draft: T, productAttributes: unknown, attributes: Array<{ id: string; name: string; defaultValue?: string; relevance?: string }>): T;
+}>(draft: T, productAttributes: unknown, attributes: Array<{ id: string; name: string; defaultValue?: string; relevance?: string; featureRelevance?: unknown }>): T;
 
 export function applyOttoAttributeSuggestions<T extends {
   additionalAttributes: Record<string, string>;
