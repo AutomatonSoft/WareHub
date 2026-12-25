@@ -1,4 +1,5 @@
 import { apiFetch } from "../../lib/api/client";
+import { normalizeOttoFeatureRelevance } from "./otto-create-product-model.mjs";
 
 export type OttoCategory = {
   id: string;
@@ -14,6 +15,7 @@ export type OttoCategoryAttribute = {
   allowedValues: string[];
   defaultValue?: string;
   relevance: string;
+  featureRelevance: string[];
 };
 
 export type OttoFullCacheSyncStatus = {
@@ -92,6 +94,7 @@ function normalizeAttribute(value: unknown): OttoCategoryAttribute | null {
       : [],
     defaultValue: typeof item.defaultValue === "string" ? item.defaultValue : undefined,
     relevance: String(item.relevance ?? "").trim().toUpperCase(),
+    featureRelevance: normalizeOttoFeatureRelevance(item.featureRelevance),
   };
 }
 

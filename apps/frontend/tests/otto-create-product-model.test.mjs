@@ -10,6 +10,8 @@ import {
   isOttoProductLineValid,
   OTTO_PRODUCT_LINE_MAX_LENGTH,
   getOttoAttributeChoices,
+  getOttoAttributeImportance,
+  normalizeOttoFeatureRelevance,
   normalizeOttoAttributeValues,
 } from "../app/create-product/otto-create-product-model.mjs";
 
@@ -157,4 +159,30 @@ test("OTTO media URLs include external assets and the resolved primary image", (
     }),
     ["https://i.otto.de/i/otto/primary.jpg", "https://cdn.example.test/gallery.jpg"],
   );
+});
+
+
+test("OTTO HIGH is optional recommendation; only explicit LEGAL is required", () => {
+  assert.equal(getOttoAttributeImportance({ relevance: "HIGH" }), "recommended");
+  assert.equal(getOttoAttributeImportance({ relevance: "MEDIUM", featureRelevance: "LEGAL" }), "required");
+  assert.equal(getOttoAttributeImportance({ relevance: "LOW", featureRelevance: ["QUALITY", "LEGAL"] }), "required");
+  assert.equal(getOttoAttributeImportance({ relevance: "HIGH", featureRelevance: ["LEGAL"] }), "required");
+  for (const featureRelevance of [undefined, null, {}, [true, { value: "LEGAL" }], "NOT_LEGAL", "LEGAL,OTHER"] ) {
+    assert.equal(getOttoAttributeImportance({ relevance: "LOW", featureRelevance }), "optional");
+  }
+  assert.deepEqual(normalizeOttoFeatureRelevance([" LEGAL ", "LEGAL", "QUALITY", 3]), ["LEGAL", "QUALITY"]);
+});
+
+test("OTTO preserves legal placeholders and omits blank recommended and optional attributes", () => {
+  const draft = { additionalAttributes: {}, attributeOverrides: {}, attributeNames: {}, removedAttributeIds: [] };
+  const category = [
+    { id: "recommended", name: "Breite", relevance: "HIGH" },
+    { id: "legal", name: "Warnhinweise", relevance: "LOW", featureRelevance: ["LEGAL"] },
+    { id: "optional", name: "Tiefe", relevance: "MEDIUM" },
+  ];
+  const next = applyOttoDefaultAttributes(draft, [], category);
+  assert.deepEqual(next.additionalAttributes, { recommended: "", legal: "" });
+  assert.deepEqual(buildOttoPayloadAttributes({ ...next, productAttributes: [] }), []);
+  next.additionalAttributes.legal = "Actual legal notice";
+  assert.deepEqual(buildOttoPayloadAttributes({ ...next, productAttributes: [] }), [{ name: "Warnhinweise", values: ["Actual legal notice"] }]);
 });

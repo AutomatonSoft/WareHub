@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Textarea } from "../../components/ui/textarea";
 import { getOttoShippingProfiles, type OttoShippingProfileAccount } from "../../lib/otto-shipping-profiles";
 import { fetchOttoCategoryAttributes, type OttoCategoryAttribute } from "./otto-categories-api";
-import { applyOttoDefaultAttributes, getOttoAttributeChoices, normalizeOttoAttributeValues, normalizeOttoProductAttributes, OTTO_PRODUCT_LINE_MAX_LENGTH } from "./otto-create-product-model.mjs";
+import { applyOttoDefaultAttributes, getOttoAttributeImportance, getOttoAttributeChoices, normalizeOttoAttributeValues, normalizeOttoProductAttributes, OTTO_PRODUCT_LINE_MAX_LENGTH } from "./otto-create-product-model.mjs";
 import { OttoAiAttributes } from "./otto-ai-attributes";
 
 export type OttoCreateProductDraft = {
@@ -188,15 +188,15 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
   const bulletPoints = Array.from({ length: 5 }, (_, index) => draft.bulletPoints[index] ?? "");
   const sourceAttributes = normalizeOttoProductAttributes(productAttributes);
   const sourceAttributeIds = new Set(sourceAttributes.map((attribute) => attribute.id));
-  const emptyRequiredSourceAttributes = showMissingRequiredAttributes
+  const emptySuggestedSourceAttributes = showMissingRequiredAttributes
     ? Object.entries(initialDraft.attributeOverrides).flatMap(([id, value]) => {
         const label = initialDraft.attributeNames[id] ?? "";
         return !value.trim() && !sourceAttributeIds.has(id) && categoryAttributes.some((item) =>
-          item.relevance === "HIGH" && (item.id === id || item.name.trim().toLowerCase() === label.trim().toLowerCase()),
+          getOttoAttributeImportance(item) !== "optional" && (item.id === id || item.name.trim().toLowerCase() === label.trim().toLowerCase()),
         ) ? [{ id, label, values: [] }] : [];
       })
     : [];
-  const selectedAttributes = [...sourceAttributes, ...emptyRequiredSourceAttributes]
+  const selectedAttributes = [...sourceAttributes, ...emptySuggestedSourceAttributes]
     .filter((attribute) => !draft.removedAttributeIds.includes(attribute.id))
     .map((attribute) => ({ ...attribute, value: draft.attributeOverrides[attribute.id] ?? attribute.values.join(", ") }));
   const selectedAttributeNames = new Set(selectedAttributes.map((attribute) => attribute.label.trim().toLocaleLowerCase()));
@@ -205,10 +205,12 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
   );
   const additionalAttributes = categoryAttributes.filter((attribute) =>
     attribute.id in draft.additionalAttributes
-    || (showMissingRequiredAttributes && attribute.relevance === "HIGH" && !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase())),
+    || (showMissingRequiredAttributes && !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase())
+      && (getOttoAttributeImportance(attribute) === "required"
+        || (getOttoAttributeImportance(attribute) === "recommended" && !draft.removedAttributeIds.includes(attribute.id)))),
   );
   const missingAttributeMessage = (name: string, value: string, metadata?: OttoCategoryAttribute) =>
-    showMissingRequiredAttributes && metadata?.relevance === "HIGH" && !normalizeOttoAttributeValues(name, value, metadata.allowedValues).length
+    showMissingRequiredAttributes && metadata && getOttoAttributeImportance(metadata) === "required" && !normalizeOttoAttributeValues(name, value, metadata.allowedValues).length
       ? t.fieldRequired.replace("{field}", name)
       : "";
   const shippingProfiles = getOttoShippingProfiles(profile);
@@ -326,7 +328,7 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
               const message = missingAttributeMessage(attribute.label, attribute.value, metadata);
               return (
               <div key={attribute.id} className="flex min-w-0 flex-col gap-1">
-                <dt className="text-xs font-medium text-muted-foreground">{attribute.label}{metadata?.relevance === "HIGH" ? <span className="text-destructive"> *</span> : null}</dt>
+                <dt className="text-xs font-medium text-muted-foreground">{attribute.label}{getOttoAttributeImportance(metadata) === "required" ? <span className="text-destructive"> *</span> : getOttoAttributeImportance(metadata) === "recommended" ? ` (${t.ottoAttributeRecommended})` : null}</dt>
                 <dd className="flex min-w-0 gap-2">
                   <AttributeInput name={attribute.label} value={attribute.value} allowedValues={metadata?.allowedValues} onChange={(value) => updateProductAttribute(attribute, value)} />
                   <Button type="button" variant="ghost" size="icon" aria-label={t.ottoRemoveAttribute.replace("{name}", attribute.label)} onClick={() => removeProductAttribute(attribute.id)}>
@@ -344,7 +346,7 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
               {additionalAttributes.map((attribute) => {
                 const message = missingAttributeMessage(attribute.name, draft.additionalAttributes[attribute.id] ?? "", attribute);
                 return (
-                <Field key={attribute.id} label={attribute.relevance === "HIGH" ? `${attribute.name} *` : attribute.name}>
+                <Field key={attribute.id} label={getOttoAttributeImportance(attribute) === "required" ? `${attribute.name} *` : getOttoAttributeImportance(attribute) === "recommended" ? `${attribute.name} (${t.ottoAttributeRecommended})` : attribute.name}>
                   <div className="flex min-w-0 gap-2">
                     <AttributeInput
                       name={attribute.name}
