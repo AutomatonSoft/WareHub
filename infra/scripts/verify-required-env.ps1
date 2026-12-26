@@ -126,7 +126,7 @@ $prodTelegramInternalRuntimeKeys = @(
 
 $optionalEmptyKeysByEnvironment = @{
   stage = @('MOBILE_STAGE_APP_VERSION','MOBILE_STAGE_APK_URL','JV_SOURCE_JV_DE_DB_PREFIX','JV_SOURCE_JV_AT_DB_PREFIX','JV_SOURCE_JV_CH_DB_PREFIX','JV_SOURCE_JV_CO_UK_DB_PREFIX') + $jvPerSiteFtpKeys + $openAiTranslationKeys + $servicesOptionalRuntimeKeys + $stageTelegramInternalRuntimeKeys
-  prod = @('MOBILE_STAGE_APP_VERSION','MOBILE_STAGE_APK_URL','MOBILE_PROD_APP_VERSION','MOBILE_PROD_APK_URL','JV_SOURCE_JV_DE_DB_PREFIX','JV_SOURCE_JV_AT_DB_PREFIX','JV_SOURCE_JV_CH_DB_PREFIX','JV_SOURCE_JV_CO_UK_DB_PREFIX') + $jvPerSiteFtpKeys + $openAiTranslationKeys + $servicesOptionalRuntimeKeys + $prodTelegramInternalRuntimeKeys
+  prod = @('MOBILE_STAGE_APP_VERSION','MOBILE_STAGE_APK_URL','MOBILE_PROD_APP_VERSION','MOBILE_PROD_APK_URL','JV_SOURCE_JV_DE_DB_PREFIX','JV_SOURCE_JV_AT_DB_PREFIX','JV_SOURCE_JV_CH_DB_PREFIX','JV_SOURCE_JV_CO_UK_DB_PREFIX') + $jvPerSiteFtpKeys + $openAiTranslationKeys + $servicesOptionalRuntimeKeys + $prodTelegramInternalRuntimeKeys + @('PROD_VGEN_GALLERY_MAPPING_READ_TOKEN')
 }
 
 $sampleRateKeysByEnvironment = @{
