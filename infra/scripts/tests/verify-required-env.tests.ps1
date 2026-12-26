@@ -334,6 +334,7 @@ function New-TemplateStageEnvLines {
     'FRONTEND_STAGE_SENTRY_REPLAYS_ON_ERROR_SAMPLE_RATE=1.0',
     'FRONTEND_STAGE_SENTRY_REPLAYS_SESSION_SAMPLE_RATE=0.0',
     'SERVICES_STAGE_SENTRY_DSN=',
+    'STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN=',
     'SERVICES_STAGE_SENTRY_TRACES_SAMPLE_RATE=0.1',
     'ORCHESTRATOR_STAGE_SENTRY_DSN=',
     'ORCHESTRATOR_STAGE_SENTRY_TRACES_SAMPLE_RATE=0.1',
@@ -633,6 +634,13 @@ try {
       if ($_ -match '^BACKEND_STAGE_SENTRY_DSN=') { 'BACKEND_STAGE_SENTRY_DSN=' } else { $_ }
     }
     Assert-ExitCode (Invoke-Validator (Write-Fixture 'runtime-sentry-empty.env' $lines) -InputKind Runtime) 0
+  }
+
+  Test-Case 'VGen mapping token Runtime optional and rejects placeholders' {
+    $lines = New-ValidStageEnvLines
+    Assert-ExitCode (Invoke-Validator (Write-Fixture 'runtime-vgen-mapping-missing.env' $lines) -InputKind Runtime) 0
+    Assert-ExitCode (Invoke-Validator (Write-Fixture 'runtime-vgen-mapping-empty.env' ($lines + 'STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN=')) -InputKind Runtime) 0
+    Assert-ExitCode (Invoke-Validator (Write-Fixture 'runtime-vgen-mapping-placeholder.env' ($lines + 'STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN=__SET_OUTSIDE_GIT__')) -InputKind Runtime) 1
   }
 
   Test-Case 'Runtime requires stage SMTP configuration' {
