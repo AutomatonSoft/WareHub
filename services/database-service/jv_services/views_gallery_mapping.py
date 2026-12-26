@@ -1,4 +1,8 @@
 import logging
+from hmac import compare_digest
+
+from django.conf import settings
+from django.core.exceptions import DisallowedHost
 
 from django.middleware.csrf import get_token
 from rest_framework.authentication import SessionAuthentication
@@ -14,8 +18,27 @@ from .gallery_mapping_store import GalleryMappingStore
 logger = logging.getLogger(__name__)
 
 
+class GalleryMappingLookupPermission(SessionRolePermission):
+    """Dedicated VGen credential is accepted only by this lookup GET."""
+    def has_permission(self, request, view):
+        token = request.headers.get("X-WareHub-VGen-Mapping-Token")
+        if token is None:
+            return super().has_permission(request, view)
+        expected = getattr(settings, "VGEN_GALLERY_MAPPING_READ_TOKEN", "")
+        if (request.method != "GET" or not isinstance(expected, str)
+                or len(expected) < 32 or not expected.isascii()
+                or not token.isascii() or len(token) != len(expected)):
+            return False
+        try:
+            host = request.get_host().split(":", 1)[0].lower()
+        except DisallowedHost:
+            return False
+        return (host in {"warehub.automatonsoft.de", "stagewarehub.automatonsoft.de"}
+                and compare_digest(token, expected))
+
+
 class GalleryMappingLookupAPIView(APIView):
-    permission_classes = [SessionRolePermission]
+    permission_classes = [GalleryMappingLookupPermission]
 
     def get(self, request):
         ean = str(request.query_params.get("ean", "")).strip()
