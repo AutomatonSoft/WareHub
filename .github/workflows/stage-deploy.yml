@@ -297,6 +297,7 @@ jobs:
         env:
           SHARED_ENV_FILE_SECRET: ${{ secrets.SHARED_ENV_FILE }}
           STAGE_ENV_FILE_SECRET: ${{ secrets.STAGE_ENV_FILE }}
+          STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET: ${{ secrets.STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN }}
           STAGE_TEMU_CATALOG_KEY: ${{ secrets.STAGE_TEMU_CATALOG_KEY }}
           CATALOG_READ_ENABLED_VALUE: ${{ vars.STAGE_TEMU_CATALOG_READ_ENABLED }}
           CATALOG_EGRESS_PROBE_VALUE: ${{ vars.STAGE_TEMU_CATALOG_EGRESS_PROBE }}
@@ -421,6 +422,11 @@ jobs:
             printf 'STAGE_MONGO_PASSWORD=%s\n' "${STAGE_MONGO_PASSWORD_SECRET:-}"
             printf 'STAGE_MONGO_DATABASE=%s\n' "${STAGE_MONGO_DATABASE_SECRET:-}"
             printf 'STAGE_REDIS_PASSWORD=%s\n' "${STAGE_REDIS_PASSWORD_SECRET:-}"
+            if [ -n "${STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET:-}" ]; then
+              [[ "$STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET" =~ ^[0-9a-f]{64}$ ]] ||
+                { echo "Invalid Stage VGen mapping token format." >&2; exit 1; }
+              printf 'STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN=%s\n' "$STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET"
+            fi
           } > "$candidate_dir/.env.override"
           python3 infra/scripts/build-runtime-env.py \
             --template infra/deploy/stage/env.stage.sanitized.template \
