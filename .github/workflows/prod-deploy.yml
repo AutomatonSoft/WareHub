@@ -242,6 +242,7 @@ jobs:
         env:
           SHARED_ENV_FILE_SECRET: ${{ secrets.SHARED_ENV_FILE }}
           PROD_ENV_FILE_SECRET: ${{ secrets.PROD_ENV_FILE }}
+          PROD_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET: ${{ secrets.PROD_VGEN_GALLERY_MAPPING_READ_TOKEN }}
           XL_MULTISITE_ENV_FILE_SECRET: ${{ secrets.XL_MULTISITE_ENV_FILE }}
           XLMOEBEL_DE_FTP_USER_SECRET: ${{ secrets.XLMOEBEL_DE_FTP_USER }}
           AFTERCOOL_USERNAME_SECRET: ${{ secrets.AFTERCOOL_USERNAME }}
@@ -357,6 +358,11 @@ jobs:
             printf 'PROD_MONGO_PASSWORD=%s\n' "${PROD_MONGO_PASSWORD_SECRET:-}"
             printf 'PROD_MONGO_DATABASE=%s\n' "${PROD_MONGO_DATABASE_SECRET:-}"
             printf 'PROD_REDIS_PASSWORD=%s\n' "${PROD_REDIS_PASSWORD_SECRET:-}"
+            if [ -n "${PROD_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET:-}" ]; then
+              [[ "$PROD_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET" =~ ^[0-9a-f]{64}$ ]] ||
+                { echo "Invalid production VGen mapping token format." >&2; exit 1; }
+              printf 'PROD_VGEN_GALLERY_MAPPING_READ_TOKEN=%s\n' "$PROD_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET"
+            fi
             append_secret_override 'JV_SOURCE_DB_HOST' "${JV_SOURCE_DB_HOST_SECRET:-}"
             append_secret_override 'JV_SOURCE_DB_USER' "${JV_SOURCE_DB_USER_SECRET:-}"
             append_secret_override 'JV_SOURCE_DB_PASSWORD' "${JV_SOURCE_DB_PASSWORD_SECRET:-}"
