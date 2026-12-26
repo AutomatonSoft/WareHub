@@ -259,3 +259,6 @@ ORCHESTRATOR_SERVICE_ALLOWED_HOSTS = [
     for h in os.getenv("ORCHESTRATOR_SERVICE_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
     if h.strip()
 ]
+
+# Optional, independently provisioned read-only VGen mapping token.
+VGEN_GALLERY_MAPPING_READ_TOKEN = os.getenv("VGEN_GALLERY_MAPPING_READ_TOKEN", "")

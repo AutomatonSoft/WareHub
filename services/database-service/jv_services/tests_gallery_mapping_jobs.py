@@ -4,6 +4,9 @@ from unittest.mock import MagicMock, patch
 
 from pymongo.errors import DuplicateKeyError
 from rest_framework.test import APIRequestFactory
+from django.test import override_settings
+from database.permissions import SessionRolePermission
+from .views_gallery_mapping import GalleryMappingLookupPermission
 
 from .gallery_mapping_jobs import enqueue_mapping, mapping_status, run_next_mapping
 from .views_gallery_mapping import GalleryMappingAPIView
@@ -44,6 +47,43 @@ class MappingLookupTests(TestCase):
             response = GalleryMappingLookupAPIView.as_view()(request)
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("secret", str(response.data))
+
+
+    @override_settings(DEBUG=False, ALLOWED_HOSTS=["warehub.automatonsoft.de", "testserver"],
+                       VGEN_GALLERY_MAPPING_READ_TOKEN="a" * 40)
+    def test_dedicated_key_only_grants_exact_lookup_get(self):
+        factory = APIRequestFactory()
+        url = "/api/v1/jv/gallery-mapping/lookup/?ean=111"
+        headers = {"HTTP_HOST": "warehub.automatonsoft.de",
+                   "HTTP_X_WAREHUB_VGEN_MAPPING_TOKEN": "a" * 40}
+        req = factory.get(url, **headers)
+        req.session = {}
+        self.assertTrue(GalleryMappingLookupPermission().has_permission(req, None))
+        self.assertFalse(SessionRolePermission().has_permission(req, None))
+        with patch("jv_services.views_gallery_mapping.mapping_database") as database, \
+                patch("jv_services.views_gallery_mapping.GalleryMappingStore") as store:
+            store.return_value.resolve_ean.return_value = {"status": "not_found"}
+            self.assertEqual(GalleryMappingLookupAPIView.as_view()(req).status_code, 200)
+            store.return_value.resolve_ean.assert_called_once_with("111")
+            write = factory.post(url, **headers)
+            write.session = {}
+            self.assertEqual(GalleryMappingLookupAPIView.as_view()(write).status_code, 403)
+            self.assertEqual(GalleryMappingAPIView.as_view()(write).status_code, 403)
+        for bad in ({"HTTP_X_WAREHUB_VGEN_MAPPING_TOKEN": "b" * 40},
+                    {"HTTP_HOST": "testserver"}):
+            req = factory.get(url, **(headers | bad))
+            req.session = {}
+            self.assertFalse(GalleryMappingLookupPermission().has_permission(req, None))
+
+    @override_settings(DEBUG=False, VGEN_GALLERY_MAPPING_READ_TOKEN="")
+    def test_unconfigured_dedicated_key_denied_but_existing_session_preserved(self):
+        req = APIRequestFactory().get("/api/v1/jv/gallery-mapping/lookup/?ean=111",
+                                     HTTP_X_WAREHUB_VGEN_MAPPING_TOKEN="a" * 40)
+        req.session = {}
+        self.assertFalse(GalleryMappingLookupPermission().has_permission(req, None))
+        req = APIRequestFactory().get("/api/v1/jv/gallery-mapping/lookup/?ean=111")
+        req.session = {"role": "user"}
+        self.assertTrue(GalleryMappingLookupPermission().has_permission(req, None))
 
 
 class MappingJobTests(TestCase):
