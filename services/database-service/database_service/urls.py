@@ -93,6 +93,7 @@ from ebay_service.views import (
     EbayListingOperationAPIView,
     EbayInventoryItemAPIView,
     EbayListingAPIView,
+    EbayListingEANLookupAPIView,
     EbayOfferAPIView,
     EbaySellerPolicyAPIView,
     EbaySellingPolicyManagementAPIView,
@@ -386,6 +387,11 @@ api_v1_patterns = [
         "api/v1/ebay/listings/index-legacy/",
         EbayLegacyListingIndexAPIView.as_view(),
         name="ebay-legacy-listing-index-v1",
+    ),
+    path(
+        "api/v1/ebay/listings/by-ean/",
+        EbayListingEANLookupAPIView.as_view(),
+        name="ebay-listing-ean-lookup-v1",
     ),
     path(
         "api/v1/ebay/listings/<str:item_id>/",

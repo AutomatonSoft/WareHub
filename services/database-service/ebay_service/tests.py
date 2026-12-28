@@ -10,16 +10,17 @@ import requests
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from django.core.cache import cache
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import resolve
 from django.core import signing
 from rest_framework.test import APIRequestFactory
+from database.models import EbayListing
 
 from .client import EbayApiConfig, EbayApiError, EbayNotificationClient, EbayOAuthClient, EbayTaxonomyClient, _listing_payload, _raise_for_bulk_update_errors
 from .credentials import load_refresh_token, store_refresh_token
 from .models import EbayOAuthCredential
 from .listing_operations import _legacy_ean_matches, _merge_inventory_item, _merge_inventory_offer, _prepare_inventory_offer, _validate_inventory_publish_payload, execute_listing_operation
-from .views import EbayListingOperationAPIView, EbayMarketplaceAccountDeletionAPIView, _OAUTH_STATE_SALT, _account, _exchange_code_response, _inventory_location_address, _seller_setup_error_response
+from .views import EbayListingEANLookupAPIView, EbayListingOperationAPIView, EbayMarketplaceAccountDeletionAPIView, _OAUTH_STATE_SALT, _account, _exchange_code_response, _inventory_location_address, _seller_setup_error_response
 
 
 class FakeResponse:
@@ -1022,3 +1023,78 @@ class EbayCredentialStoreTests(SimpleTestCase):
 
         self.assertEqual(load_refresh_token(account="jv"), "refresh-token")
         self.assertNotEqual(encrypted, "refresh-token")
+
+
+@override_settings(DEBUG=False)
+class EbayEANLookupTests(TestCase):
+    ean = "4069424729962"
+    def lookup(self, *, role="user", service_token=None, **params):
+        req = APIRequestFactory().get("/api/v1/ebay/listings/by-ean/",
+            {"account": "jv", "marketplace_id": "EBAY_DE", "ean": self.ean, **params},
+            **({"HTTP_X_WAREHUB_SERVICE_TOKEN": service_token} if service_token else {}))
+        req.session = {"role": role}
+        with patch("ebay_service.views.EbayOAuthClient") as provider:
+            response = EbayListingEANLookupAPIView.as_view()(req)
+            provider.assert_not_called()
+        return response
+
+    def row(self, **changes):
+        values = dict(account="jv", marketplace_id="EBAY_DE",
+            listing_mode="legacy", source_ean=self.ean, item_id="123456789",
+            sku="A", status="active")
+        values.update(changes)
+        return EbayListing.objects.create(**values)
+
+    def test_exact_and_no_mutation(self):
+        row = self.row()
+        before = list(EbayListing.objects.values())
+        response = self.lookup()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["item_id"], row.item_id)
+        self.assertEqual(response.data["match"], "source_ean")
+        self.assertTrue(response.data["candidate_only"])
+        self.assertEqual(list(EbayListing.objects.values()), before)
+
+    def test_variation_evidence(self):
+        self.row(source_ean="parent", legacy_ean_to_variation_sku={self.ean: "VAR", "other": "SECRET"})
+        response = self.lookup()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["sku"], "VAR")
+        self.assertEqual(response.data["match"], "variation_ean")
+        self.assertNotIn("legacy_ean_to_variation_sku", response.data)
+
+    def test_ambiguous(self):
+        self.row()
+        self.row(item_id="987654321", sku="B", source_ean="parent",
+            legacy_ean_to_variation_sku={self.ean:"B"})
+        self.assertEqual(self.lookup().status_code, 409)
+
+    def test_account_marketplace_and_auth(self):
+        self.row(account="xl")
+        self.row(marketplace_id="EBAY_FR")
+        self.row(status="ended")
+        self.assertEqual(self.lookup().status_code, 404)
+        self.assertEqual(self.lookup(account="xl").status_code, 400)
+        self.assertEqual(self.lookup(marketplace_id="EBAY_FR").status_code, 400)
+        self.assertEqual(self.lookup(role="").status_code, 403)
+        self.assertEqual(self.lookup(ean="406942472996").status_code, 400)
+        self.assertEqual(resolve("/api/v1/ebay/listings/by-ean/").url_name, "ebay-listing-ean-lookup-v1")
+        self.assertEqual(resolve("/api/v1/ebay/listings/123456789/").url_name, "ebay-listing-v1")
+
+    @override_settings(ORCHESTRATOR_SERVICE_AUTH_TOKEN="test-only", ORCHESTRATOR_SERVICE_ALLOWED_HOSTS=["testserver"])
+    def test_service_only_token_denied(self):
+        self.row()
+        self.assertEqual(self.lookup(role="", service_token="test-only").status_code, 403)
+
+    def test_malformed_active_candidate(self):
+        self.row(item_id="")
+        self.assertEqual(self.lookup().status_code, 409)
+
+    def test_missing_item_id_does_not_hide_ambiguity(self):
+        self.row()
+        self.row(item_id="", sku="B")
+        self.assertEqual(self.lookup().status_code, 409)
+
+    def test_invalid_variation_sku(self):
+        self.row(legacy_ean_to_variation_sku={self.ean: ""})
+        self.assertEqual(self.lookup().status_code, 409)
