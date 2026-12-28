@@ -218,14 +218,17 @@ class EbayOAuthClient:
         if not self._ru_name:
             raise EbayApiError("EBAY_OAUTH_RU_NAME is not configured.")
 
-    def authorization_url(self, *, state: str) -> str:
+    def authorization_url(self, *, state: str, jv_video_access: bool = False) -> str:
+        scopes = self._SELL_SCOPES
+        if jv_video_access:
+            scopes += ("https://api.ebay.com/oauth/api_scope/sell.listing",)
         host = "https://auth.sandbox.ebay.com" if "sandbox" in self._config.base_url else "https://auth.ebay.com"
         return f"{host}/oauth2/authorize?{urlencode({
             'client_id': self._config.client_id,
             'redirect_uri': self._ru_name,
             'response_type': 'code',
             'prompt': 'login',
-            'scope': ' '.join(self._SELL_SCOPES),
+            'scope': ' '.join(scopes),
             'state': state,
         })}"
 
@@ -732,10 +735,14 @@ class EbayOAuthClient:
         return _listing_payload(response=response, marketplace_id=marketplace_id, owner_seller=owner_seller)
 
     def seller_user_id(self, *, account: str, marketplace_id: str) -> str:
-        site_id = self._TRADING_SITE_IDS.get(marketplace_id)
-        if site_id is None:
+        if marketplace_id not in self._TRADING_SITE_IDS:
             raise EbayApiError("Seller lookup is currently available only for EBAY_DE.", status_code=400)
-        access_token = self._seller_access_token(account=account)
+        return self.seller_user_id_for_token(access_token=self._seller_access_token(account=account), marketplace_id=marketplace_id)
+
+    def seller_user_id_for_token(self, *, access_token: str, marketplace_id: str) -> str:
+        site_id = self._TRADING_SITE_IDS.get(marketplace_id)
+        if site_id is None or not access_token:
+            raise EbayApiError("Seller identity verification unavailable.", status_code=400)
         try:
             response = self._session.post(
                 f"{self._config.base_url}/ws/api.dll",

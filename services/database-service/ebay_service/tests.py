@@ -212,6 +212,24 @@ class EbayRouteTests(SimpleTestCase):
         self.assertNotIn("refresh_token", response.data)
         store_token.assert_called_once_with(account="jv", refresh_token="refresh-token")
 
+    @patch("ebay_service.views.store_refresh_token")
+    @patch("ebay_service.views.EbayOAuthClient")
+    def test_jv_video_consent_verifies_new_grant_before_store(self, client_class, store):
+        client = client_class.return_value
+        client.exchange_code.return_value = {"access_token": "new-access", "refresh_token": "new-refresh"}
+        state = signing.dumps({"account": "jv", "jv_video": True}, salt=_OAUTH_STATE_SALT, compress=True)
+        client.seller_user_id_for_token.return_value = "wrong-seller"
+        self.assertEqual(_exchange_code_response(code="one-time-code", state=state).status_code, 403)
+        store.assert_not_called()
+        client.seller_user_id_for_token.return_value = "jvmoebel_de"
+        self.assertEqual(_exchange_code_response(code="one-time-code", state=state).status_code, 200)
+        client.seller_user_id_for_token.assert_called_with(access_token="new-access", marketplace_id="EBAY_DE")
+        store.assert_called_once_with(account="jv", refresh_token="new-refresh")
+        store.reset_mock()
+        invalid = signing.dumps({"account": "xl", "jv_video": True}, salt=_OAUTH_STATE_SALT, compress=True)
+        self.assertEqual(_exchange_code_response(code="one-time-code", state=invalid).status_code, 400)
+        store.assert_not_called()
+
     def test_seller_setup_error_includes_upstream_details(self):
         response = _seller_setup_error_response(
             EbayApiError(
@@ -524,6 +542,10 @@ class EbayTaxonomyClientTests(SimpleTestCase):
         self.assertEqual(params["redirect_uri"], ["sandbox-runame"])
         self.assertEqual(params["prompt"], ["login"])
         self.assertEqual(params["state"], ["signed-state"])
+        granted = set(params["scope"][0].split())
+        self.assertNotIn("https://api.ebay.com/oauth/api_scope/sell.listing", granted)
+        video = parse_qs(urlparse(client.authorization_url(state="signed-state", jv_video_access=True)).query)
+        self.assertEqual(set(video["scope"][0].split()), granted | {"https://api.ebay.com/oauth/api_scope/sell.listing"})
         self.assertEqual(client.exchange_code(code="one-time-code")["refresh_token"], "refresh-token")
 
     def test_loads_seller_locations_and_policies_with_refresh_token(self):

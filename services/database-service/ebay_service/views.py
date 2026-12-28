@@ -37,9 +37,14 @@ class EbayOAuthAuthorizationUrlAPIView(APIView):
         account = _account(request.query_params.get("account"))
         if account is None:
             return Response({"code": "ebay_oauth_invalid_account", "detail": "account must be jv, xl, or dep."}, status=400)
+        jv_video = request.query_params.get("jv_video") == "1"
+        if jv_video and (account != "jv" or str((getattr(request, "session", None) or {}).get("role") or "").lower() != "admin"):
+            return Response({"code": "ebay_video_consent_forbidden"}, status=403)
         try:
-            state = signing.dumps({"account": account}, salt=_OAUTH_STATE_SALT, compress=True)
-            return Response({"account": account, "authorization_url": EbayOAuthClient().authorization_url(state=state)})
+            state = signing.dumps({"account": account, "jv_video": jv_video}, salt=_OAUTH_STATE_SALT, compress=True)
+            client = EbayOAuthClient()
+            url = client.authorization_url(state=state, jv_video_access=True) if jv_video else client.authorization_url(state=state)
+            return Response({"account": account, "authorization_url": url})
         except EbayApiError as error:
             return _oauth_error_response(error)
 
@@ -935,13 +940,19 @@ def _exchange_code_response(*, code: object, state: object) -> Response:
     try:
         payload = signing.loads(normalized_state, salt=_OAUTH_STATE_SALT, max_age=600)
         account = _account(payload.get("account") if isinstance(payload, dict) else None)
-        if account is None:
+        jv_video = payload.get("jv_video", False) if isinstance(payload, dict) else False
+        if account is None or type(jv_video) is not bool or (jv_video and account != "jv"):
             raise signing.BadSignature
     except signing.BadSignature:
         return Response({"code": "ebay_oauth_invalid_state", "detail": "OAuth state is invalid or expired."}, status=400)
 
     try:
-        token_payload = EbayOAuthClient().exchange_code(code=normalized_code)
+        client = EbayOAuthClient()
+        token_payload = client.exchange_code(code=normalized_code)
+        if jv_video:
+            access_token = str(token_payload.get("access_token") or "").strip()
+            if not access_token or client.seller_user_id_for_token(access_token=access_token, marketplace_id="EBAY_DE") != "jvmoebel_de":
+                return Response({"code": "ebay_video_seller_identity_mismatch"}, status=403)
     except EbayApiError as error:
         return _oauth_error_response(error)
 
