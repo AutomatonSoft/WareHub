@@ -225,6 +225,35 @@ class EbayListingEANLookupAPIView(APIView):
         if account != "jv" or marketplace != "EBAY_DE" or not re.fullmatch(r"[0-9]{13}", ean):
             return Response({"code": "ebay_lookup_invalid_request"}, status=400)
 
+        item_id = request.query_params.get("verify_item_id")
+        if item_id is not None:
+            if not re.fullmatch(r"[0-9]{1,19}", item_id):
+                return Response({"code": "ebay_lookup_invalid_request"}, status=400)
+            try:
+                client = EbayOAuthClient()
+                seller = client.seller_user_id(account=account, marketplace_id=marketplace)
+                listing = client.listing(account=account, item_id=item_id, marketplace_id=marketplace, owner_seller=seller)
+            except EbayApiError as error:
+                return _listing_error_response(error, account=account, item_id=item_id, marketplace_id=marketplace)
+            if (not seller or listing.get("seller") != seller or listing.get("item_id") != item_id
+                    or listing.get("listing_status") != "Active" or listing.get("marketplace_id") != marketplace):
+                return Response({"status": "unverified_listing", "candidate_only": True}, status=409)
+            matches = [
+                (match, entry.get("sku", ""))
+                for match, entry in [("source_ean", listing), *(
+                    ("variation_ean", variation) for variation in listing.get("variations", [])
+                )]
+                if any(ean in values for name, values in entry.get("identifiers", {}).items() if name.casefold() == "ean")
+            ]
+            if not matches:
+                return Response({"status": "ean_not_in_listing", "candidate_only": True}, status=404)
+            if len(matches) != 1:
+                return Response({"status": "ambiguous", "candidate_only": True}, status=409)
+            match, sku = matches[0]
+            return Response({"status": "verified_listing", "candidate_only": True,
+                "account": account, "marketplace_id": marketplace, "ean": ean, "item_id": item_id,
+                "seller": seller, "match": match, "sku": sku, "video_ids": listing.get("video_ids")})
+
         rows = list(EbayListing.objects.filter(
             account=account, marketplace_id=marketplace,
             status=EbayListing.ListingStatus.ACTIVE,

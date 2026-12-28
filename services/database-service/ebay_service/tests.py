@@ -1098,3 +1098,39 @@ class EbayEANLookupTests(TestCase):
     def test_invalid_variation_sku(self):
         self.row(legacy_ean_to_variation_sku={self.ean: ""})
         self.assertEqual(self.lookup().status_code, 409)
+
+
+    def verify(self, listing, seller="jvmoebel_de"):
+        req = APIRequestFactory().get("/api/v1/ebay/listings/by-ean/",
+            {"account": "jv", "marketplace_id": "EBAY_DE", "ean": self.ean, "verify_item_id": "123456789"})
+        req.session = {"role": "user"}
+        with patch("ebay_service.views.EbayOAuthClient") as provider:
+            provider.return_value.seller_user_id.return_value = seller
+            provider.return_value.listing.return_value = dict(
+                seller=seller, item_id="123456789", marketplace_id="EBAY_DE",
+                listing_status="Active", **listing)
+            response = EbayListingEANLookupAPIView.as_view()(req)
+            provider.return_value.listing.assert_called_once_with(
+                account="jv", item_id="123456789", marketplace_id="EBAY_DE", owner_seller=seller)
+        return response
+
+    def test_verify_owner_exact_variation_and_existing_video(self):
+        response = self.verify({"variations": [{"identifiers": {"EAN": [self.ean]}, "sku": "VAR"}],
+            "video_ids": ["existing-video"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["match"], "variation_ean")
+        self.assertEqual(response.data["video_ids"], ["existing-video"])
+
+    def test_verify_rejects_duplicate_variant(self):
+        response = self.verify({"identifiers": {"EAN": [self.ean]},
+            "variations": [{"identifiers": {"EAN": [self.ean]}, "sku": "VAR"}]})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.verify({"sku": self.ean}).status_code, 404)
+
+    def test_getitem_video_absence_requires_verified_owner(self):
+        xml = b'<GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents"><Ack>Success</Ack><Item><Seller><UserID>jvmoebel_de</UserID></Seller>{}</Item></GetItemResponse>'
+        response = FakeResponse({}, content=xml.replace(b"{}", b""))
+        self.assertIsNone(_listing_payload(response=response, marketplace_id="EBAY_DE")["video_ids"])
+        self.assertEqual(_listing_payload(response=response, marketplace_id="EBAY_DE", owner_seller="jvmoebel_de")["video_ids"], [])
+        response = FakeResponse({}, content=xml.replace(b"{}", b"<VideoDetails><VideoID>abc</VideoID></VideoDetails>"))
+        self.assertEqual(_listing_payload(response=response, marketplace_id="EBAY_DE", owner_seller="jvmoebel_de")["video_ids"], ["abc"])
