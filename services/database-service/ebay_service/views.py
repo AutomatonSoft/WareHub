@@ -37,9 +37,14 @@ class EbayOAuthAuthorizationUrlAPIView(APIView):
         account = _account(request.query_params.get("account"))
         if account is None:
             return Response({"code": "ebay_oauth_invalid_account", "detail": "account must be jv, xl, or dep."}, status=400)
+        jv_video = request.query_params.get("jv_video") == "1"
+        if jv_video and (account != "jv" or str((getattr(request, "session", None) or {}).get("role") or "").lower() != "admin"):
+            return Response({"code": "ebay_video_consent_forbidden"}, status=403)
         try:
-            state = signing.dumps({"account": account}, salt=_OAUTH_STATE_SALT, compress=True)
-            return Response({"account": account, "authorization_url": EbayOAuthClient().authorization_url(state=state)})
+            state = signing.dumps({"account": account, "jv_video": jv_video}, salt=_OAUTH_STATE_SALT, compress=True)
+            client = EbayOAuthClient()
+            url = client.authorization_url(state=state, jv_video_access=True) if jv_video else client.authorization_url(state=state)
+            return Response({"account": account, "authorization_url": url})
         except EbayApiError as error:
             return _oauth_error_response(error)
 
@@ -224,6 +229,35 @@ class EbayListingEANLookupAPIView(APIView):
         ean = request.query_params.get("ean") or ""
         if account != "jv" or marketplace != "EBAY_DE" or not re.fullmatch(r"[0-9]{13}", ean):
             return Response({"code": "ebay_lookup_invalid_request"}, status=400)
+
+        item_id = request.query_params.get("verify_item_id")
+        if item_id is not None:
+            if not re.fullmatch(r"[0-9]{1,19}", item_id):
+                return Response({"code": "ebay_lookup_invalid_request"}, status=400)
+            try:
+                client = EbayOAuthClient()
+                seller = client.seller_user_id(account=account, marketplace_id=marketplace)
+                listing = client.listing(account=account, item_id=item_id, marketplace_id=marketplace, owner_seller=seller)
+            except EbayApiError as error:
+                return _listing_error_response(error, account=account, item_id=item_id, marketplace_id=marketplace)
+            if (not seller or listing.get("seller") != seller or listing.get("item_id") != item_id
+                    or listing.get("listing_status") != "Active" or listing.get("marketplace_id") != marketplace):
+                return Response({"status": "unverified_listing", "candidate_only": True}, status=409)
+            matches = [
+                (match, entry.get("sku", ""))
+                for match, entry in [("source_ean", listing), *(
+                    ("variation_ean", variation) for variation in listing.get("variations", [])
+                )]
+                if any(ean in values for name, values in entry.get("identifiers", {}).items() if name.casefold() == "ean")
+            ]
+            if not matches:
+                return Response({"status": "ean_not_in_listing", "candidate_only": True}, status=404)
+            if len(matches) != 1:
+                return Response({"status": "ambiguous", "candidate_only": True}, status=409)
+            match, sku = matches[0]
+            return Response({"status": "verified_listing", "candidate_only": True,
+                "account": account, "marketplace_id": marketplace, "ean": ean, "item_id": item_id,
+                "seller": seller, "match": match, "sku": sku, "video_ids": listing.get("video_ids")})
 
         rows = list(EbayListing.objects.filter(
             account=account, marketplace_id=marketplace,
@@ -906,13 +940,19 @@ def _exchange_code_response(*, code: object, state: object) -> Response:
     try:
         payload = signing.loads(normalized_state, salt=_OAUTH_STATE_SALT, max_age=600)
         account = _account(payload.get("account") if isinstance(payload, dict) else None)
-        if account is None:
+        jv_video = payload.get("jv_video", False) if isinstance(payload, dict) else False
+        if account is None or type(jv_video) is not bool or (jv_video and account != "jv"):
             raise signing.BadSignature
     except signing.BadSignature:
         return Response({"code": "ebay_oauth_invalid_state", "detail": "OAuth state is invalid or expired."}, status=400)
 
     try:
-        token_payload = EbayOAuthClient().exchange_code(code=normalized_code)
+        client = EbayOAuthClient()
+        token_payload = client.exchange_code(code=normalized_code)
+        if jv_video:
+            access_token = str(token_payload.get("access_token") or "").strip()
+            if not access_token or client.seller_user_id_for_token(access_token=access_token, marketplace_id="EBAY_DE") != "jvmoebel_de":
+                return Response({"code": "ebay_video_seller_identity_mismatch"}, status=403)
     except EbayApiError as error:
         return _oauth_error_response(error)
 

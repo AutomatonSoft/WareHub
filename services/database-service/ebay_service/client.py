@@ -218,14 +218,17 @@ class EbayOAuthClient:
         if not self._ru_name:
             raise EbayApiError("EBAY_OAUTH_RU_NAME is not configured.")
 
-    def authorization_url(self, *, state: str) -> str:
+    def authorization_url(self, *, state: str, jv_video_access: bool = False) -> str:
+        scopes = self._SELL_SCOPES
+        if jv_video_access:
+            scopes += ("https://api.ebay.com/oauth/api_scope/sell.listing",)
         host = "https://auth.sandbox.ebay.com" if "sandbox" in self._config.base_url else "https://auth.ebay.com"
         return f"{host}/oauth2/authorize?{urlencode({
             'client_id': self._config.client_id,
             'redirect_uri': self._ru_name,
             'response_type': 'code',
             'prompt': 'login',
-            'scope': ' '.join(self._SELL_SCOPES),
+            'scope': ' '.join(scopes),
             'state': state,
         })}"
 
@@ -684,7 +687,7 @@ class EbayOAuthClient:
             ) from error
         return _shipping_services_payload(response=response, marketplace_id=marketplace_id)
 
-    def listing(self, *, account: str, item_id: str, marketplace_id: str) -> dict[str, Any]:
+    def listing(self, *, account: str, item_id: str, marketplace_id: str, owner_seller: str | None = None) -> dict[str, Any]:
         site_id = self._TRADING_SITE_IDS.get(marketplace_id)
         if site_id is None:
             raise EbayApiError("Listing lookup is currently available only for EBAY_DE.")
@@ -715,13 +718,17 @@ class EbayOAuthClient:
                 details={"kind": type(error).__name__},
                 operation="get_listing",
             ) from error
-        return _listing_payload(response=response, marketplace_id=marketplace_id)
+        return _listing_payload(response=response, marketplace_id=marketplace_id, owner_seller=owner_seller)
 
     def seller_user_id(self, *, account: str, marketplace_id: str) -> str:
-        site_id = self._TRADING_SITE_IDS.get(marketplace_id)
-        if site_id is None:
+        if marketplace_id not in self._TRADING_SITE_IDS:
             raise EbayApiError("Seller lookup is currently available only for EBAY_DE.", status_code=400)
-        access_token = self._seller_access_token(account=account)
+        return self.seller_user_id_for_token(access_token=self._seller_access_token(account=account), marketplace_id=marketplace_id)
+
+    def seller_user_id_for_token(self, *, access_token: str, marketplace_id: str) -> str:
+        site_id = self._TRADING_SITE_IDS.get(marketplace_id)
+        if site_id is None or not access_token:
+            raise EbayApiError("Seller identity verification unavailable.", status_code=400)
         try:
             response = self._session.post(
                 f"{self._config.base_url}/ws/api.dll",
@@ -1143,7 +1150,7 @@ def _shipping_services_payload(*, response: requests.Response, marketplace_id: s
     return {"marketplace_id": marketplace_id, "services": services}
 
 
-def _listing_payload(*, response: requests.Response, marketplace_id: str) -> dict[str, Any]:
+def _listing_payload(*, response: requests.Response, marketplace_id: str, owner_seller: str | None = None) -> dict[str, Any]:
     try:
         root = ElementTree.fromstring(response.content)
     except (AttributeError, ElementTree.ParseError) as error:
@@ -1173,7 +1180,14 @@ def _listing_payload(*, response: requests.Response, marketplace_id: str) -> dic
     if item is None:
         raise EbayApiError("eBay listing lookup response has no item.", operation="get_listing")
 
-    return _listing_item_payload(item=item, marketplace_id=marketplace_id, namespace=namespace)
+    listing = _listing_item_payload(item=item, marketplace_id=marketplace_id, namespace=namespace)
+    videos = [_xml_text(node, ".", namespace) for node in item.findall("ebay:VideoDetails/ebay:VideoID", namespace)]
+    # GetItem omits VideoDetails when the verified owner has no video.
+    listing["video_ids"] = (videos if videos and all(videos) else
+        [] if owner_seller and listing["seller"] == owner_seller
+        and _xml_text(root, "ebay:Ack", namespace) == "Success"
+        and item.find("ebay:VideoDetails", namespace) is None else None)
+    return listing
 
 
 def _trading_operation_payload(*, response: requests.Response, operation: str) -> dict[str, Any]:
