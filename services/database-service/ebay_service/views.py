@@ -6,11 +6,13 @@ from decimal import Decimal, InvalidOperation
 
 from django.core import signing
 from django.core.cache import cache
+from django.db.models import Q
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from database.permissions import SessionRolePermission
+from database.models import EbayListing
 from database.idempotency import build_request_hash, claim_or_replay, derive_idem_key, finalize_error, finalize_success
 
 from .client import EbayApiError, EbayNotificationClient, EbayOAuthClient, EbayTaxonomyClient
@@ -205,6 +207,55 @@ class EbayShippingServicesAPIView(APIView):
             return Response(EbayOAuthClient().shipping_services(account=account, marketplace_id=marketplace_id))
         except EbayApiError as error:
             return _shipping_services_error_response(error, account=account, marketplace_id=marketplace_id)
+
+
+class EbayListingEANLookupPermission(SessionRolePermission):
+    # Do not grant access using the general orchestrator token.
+    def has_permission(self, request, view):
+        return self._role(request) in {"admin", "user"}
+
+
+class EbayListingEANLookupAPIView(APIView):
+    permission_classes = [EbayListingEANLookupPermission]
+
+    def get(self, request):
+        account = _account(request.query_params.get("account"))
+        marketplace = request.query_params.get("marketplace_id")
+        ean = request.query_params.get("ean") or ""
+        if account != "jv" or marketplace != "EBAY_DE" or not re.fullmatch(r"[0-9]{13}", ean):
+            return Response({"code": "ebay_lookup_invalid_request"}, status=400)
+
+        rows = list(EbayListing.objects.filter(
+            account=account, marketplace_id=marketplace,
+            status=EbayListing.ListingStatus.ACTIVE,
+        ).filter(Q(source_ean=ean) | Q(legacy_ean_to_variation_sku__has_key=ean))
+        .order_by("pk").values("item_id", "listing_mode", "source_ean", "sku",
+            "legacy_ean_to_variation_sku", "updated_at")[:2])
+        if not rows:
+            return Response({"status": "not_found_in_index", "candidate_only": True}, status=404)
+        if len(rows) != 1:
+            return Response({"status": "ambiguous", "candidate_only": True}, status=409)
+
+        row = rows[0]
+        item = row["item_id"]
+        variations = row["legacy_ean_to_variation_sku"]
+        if not re.fullmatch(r"[0-9]{1,19}", item or "") or not isinstance(variations, dict):
+            return Response({"status": "invalid_index_candidate", "candidate_only": True}, status=409)
+        variation_sku = variations.get(ean)
+        if ean in variations:
+            if not isinstance(variation_sku, str) or not variation_sku.strip():
+                return Response({"status": "invalid_index_candidate", "candidate_only": True}, status=409)
+            match = "variation_ean"
+            sku = variation_sku
+        else:
+            if row["source_ean"] != ean:
+                return Response({"status": "invalid_index_candidate", "candidate_only": True}, status=409)
+            match = "source_ean"
+            sku = row["sku"]
+        return Response({"status": "candidate", "candidate_only": True,
+            "account": account, "marketplace_id": marketplace, "ean": ean,
+            "item_id": item, "listing_mode": row["listing_mode"],
+            "sku": sku, "match": match, "updated_at": row["updated_at"]})
 
 
 class EbayListingAPIView(APIView):
