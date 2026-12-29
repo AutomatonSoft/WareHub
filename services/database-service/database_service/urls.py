@@ -76,6 +76,7 @@ from orders_pars.views import (
     CreateItemOrders,
 )
 from hood_service.views import HoodFetchByEANAPIView
+from ebay_service.video_wire_views import VGenEbayVideoAPIView
 from ebay_service.views import (
     EbayAttributeSuggestionsAPIView,
     EbayActiveListingsAPIView,
@@ -611,6 +612,7 @@ class OpenApiSchemaView(APIView):
         return Response(generate_openapi_document(request=request, public=True))
 
 urlpatterns = [
+    path("internal/vgen/ebay/video-phase/", VGenEbayVideoAPIView.as_view(), name="vgen-ebay-video-phase"),
     path('api/v1/marketplace/publication-states/', PublicationStatesAPIView.as_view(), name='marketplace-publication-states'),
     path("admin/", admin.site.urls),
     path("api/v1/openapi.json", OpenApiSchemaView.as_view(), name="openapi-schema-v1"),
