@@ -903,6 +903,18 @@ class EbayOAuthClient:
             ) from error
         return _active_listings_payload(response=response, marketplace_id=marketplace_id, page=page, limit=limit)
 
+    def video_listing_preflight(self, *, item_id: str, ean: str):
+        from .video_adapter import EbayHold, EbayListingRead
+
+        if self._config.base_url != "https://api.ebay.com":
+            raise EbayHold("EBAY_PREFLIGHT_PRODUCTION_ONLY")
+        token = self._seller_access_token(account="jv")
+        if self.seller_user_id_for_token(access_token=token, marketplace_id="EBAY_DE") != "jvmoebel_de":
+            raise EbayHold("EBAY_SELLER_IDENTITY_UNKNOWN")
+        snapshot = dict(marketplace="ebay", account_reference="jv", storefront="EBAY_DE",
+                        locale="de-DE", listing_id=item_id, source_ean=ean, marketplace_ean=ean)
+        return EbayListingRead(token, snapshot).read_listing()
+
     def _seller_access_token(self, *, account: str) -> str:
         try:
             refresh_token = load_refresh_token(account=account)
