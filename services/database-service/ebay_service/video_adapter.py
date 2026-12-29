@@ -105,6 +105,8 @@ class EbayListingRead:
                 raise EbayHold("EBAY_WIRE_OUTCOME_UNKNOWN") from None
             finally:
                 exc.close()
+        except EbayHold:
+            raise
         except (OSError,ValueError):
             raise EbayHold("EBAY_WIRE_OUTCOME_UNKNOWN") from None
 
@@ -123,10 +125,21 @@ class EbayListingRead:
         _,raw=self._call("POST",GRAPHQL,_json({"query":query,"variables":{"input":inp}}),"application/json")
         try:
             obj=json.loads(raw)
-            if obj.get("errors"):raise EbayHold("EBAY_GRAPHQL_ERROR")
+            if obj.get("errors"):
+                errors = obj["errors"]
+                codes = {e["extensions"]["errorCode"] for e in errors
+                         if isinstance(e,dict) and isinstance(e.get("extensions"),dict)
+                         and isinstance(e["extensions"].get("errorCode"),str)} if isinstance(errors,list) else set()
+                if "FORBIDDEN" in codes:raise EbayHold("EBAY_SELLER_AUTH_REFUSED")
+                if "RATE_LIMITED" in codes:raise EbayHold("EBAY_GRAPHQL_RATE_LIMITED")
+                if "BAD_INPUT_VALUE" in codes:raise EbayHold("EBAY_GRAPHQL_BAD_INPUT")
+                if "INTERNAL_SERVER_ERROR" in codes:raise EbayHold("EBAY_GRAPHQL_INTERNAL")
+                raise EbayHold("EBAY_GRAPHQL_ERROR")
             result=obj["data"][field]
             if type(result) is not dict:raise ValueError
             return result
+        except EbayHold:
+            raise
         except (KeyError,TypeError,AttributeError,ValueError):
             raise EbayHold("EBAY_GRAPHQL_OUTCOME_UNKNOWN") from None
 
@@ -134,15 +147,26 @@ class EbayListingRead:
         result=self._graph(READ,{"listings":[{"listingId":self.listing_id}]},"sellerListings")
         try:
             if result["__typename"]!="ListingsSuccess" or len(result["listings"])!=1:raise ValueError
-            row=result["listings"][0]; listing=row["listing"]
+            row=result["listings"][0]
+            if row.get("__typename")=="ListingPartialSuccess":raise EbayHold("EBAY_LISTING_PARTIAL")
+            listing=row["listing"]
+            if listing is None:raise EbayHold("EBAY_LISTING_UNAVAILABLE")
             if row["__typename"]!="ListingSuccess" or row["listingId"]!=self.listing_id or listing["__typename"]!="SingleSkuListing" or listing["listingId"]!=self.listing_id or listing["marketplace"]!="EBAY_DE":raise ValueError
             terms=listing["listingTerms"]["lifecycleTerms"]
             items=listing["items"]
-            if terms["listingStatus"]!="ACTIVE" or terms["onHold"] is not False or len(items)!=1 or items[0]["itemSellerProduct"]["productIdentifiers"]["globalIdentifiers"]["ean"]!=self.ean:raise ValueError
+            if terms["listingStatus"]!="ACTIVE" or terms["onHold"] is not False:raise EbayHold("EBAY_LISTING_STATUS_UNKNOWN")
+            if len(items)!=1:raise ValueError
+            product=items[0].get("itemSellerProduct") or {}
+            identifiers=product.get("productIdentifiers") or {}
+            ean=(identifiers.get("globalIdentifiers") or {}).get("ean")
+            if ean is None:raise EbayHold("EBAY_LISTING_EAN_MISSING")
+            if ean!=self.ean:raise EbayHold("EBAY_LISTING_EAN_MISMATCH")
             product=listing.get("sellerProduct")
             videos=product.get("videos") if isinstance(product,dict) else None
             return _videos(videos) if videos is not None else None
-        except (KeyError,TypeError,ValueError,IndexError):
+        except EbayHold:
+            raise
+        except (KeyError,TypeError,ValueError,IndexError,AttributeError):
             raise EbayHold("EBAY_LISTING_NOT_PROVEN") from None
 
 
