@@ -17,6 +17,7 @@ from database.idempotency import build_request_hash, claim_or_replay, derive_ide
 
 from .client import EbayApiError, EbayNotificationClient, EbayOAuthClient, EbayTaxonomyClient
 from .credentials import EbayCredentialError, store_refresh_token
+from .video_adapter import EbayHold, _ean
 from .content_validation import validate_inventory_descriptions
 from .image_validation import prepare_inventory_images
 from .listing_operations import execute_listing_operation, index_legacy_listing_page, reconcile_legacy_listing
@@ -231,6 +232,9 @@ class EbayListingEANLookupAPIView(APIView):
             return Response({"code": "ebay_lookup_invalid_request"}, status=400)
 
         item_id = request.query_params.get("verify_item_id")
+        modern = request.query_params.get("modern_preflight") == "1"
+        if modern and (not item_id or not _ean(ean) or not re.fullmatch(r"[1-9][0-9]{0,18}", item_id)):
+            return Response({"code": "ebay_lookup_invalid_request"}, status=400)
         if item_id is not None:
             if not re.fullmatch(r"[0-9]{1,19}", item_id):
                 return Response({"code": "ebay_lookup_invalid_request"}, status=400)
@@ -239,6 +243,8 @@ class EbayListingEANLookupAPIView(APIView):
                 seller = client.seller_user_id(account=account, marketplace_id=marketplace)
                 listing = client.listing(account=account, item_id=item_id, marketplace_id=marketplace, owner_seller=seller)
             except EbayApiError as error:
+                if modern:
+                    return Response({"status": "owner_read_unconfirmed", "candidate_only": True}, status=502)
                 return _listing_error_response(error, account=account, item_id=item_id, marketplace_id=marketplace)
             if (not seller or listing.get("seller") != seller or listing.get("item_id") != item_id
                     or listing.get("listing_status") != "Active" or listing.get("marketplace_id") != marketplace):
@@ -255,6 +261,27 @@ class EbayListingEANLookupAPIView(APIView):
             if len(matches) != 1:
                 return Response({"status": "ambiguous", "candidate_only": True}, status=409)
             match, sku = matches[0]
+            if modern:
+                if seller != "jvmoebel_de" or match != "source_ean" or listing.get("variations"):
+                    return Response({"status": "modern_target_unconfirmed", "candidate_only": True}, status=409)
+                try:
+                    videos = client.video_listing_preflight(item_id=item_id, ean=ean)
+                except EbayHold as error:
+                    code = str(error)
+                    if code == "EBAY_SELLER_AUTH_REFUSED":
+                        return Response({"status": "modern_auth_refused", "candidate_only": True}, status=403)
+                    if code == "EBAY_PREFLIGHT_PRODUCTION_ONLY":
+                        return Response({"status": "modern_environment_unsupported", "candidate_only": True}, status=409)
+                    return Response({"status": "modern_read_unconfirmed", "candidate_only": True}, status=409)
+                except EbayApiError as error:
+                    status = 403 if error.status_code in (401, 403) else 502
+                    return Response({"status": "modern_auth_refused" if status == 403 else "modern_read_unconfirmed",
+                                     "candidate_only": True}, status=status)
+                response = Response({"status": "modern_verified_listing", "candidate_only": True,
+                    "account": account, "marketplace_id": marketplace, "ean": ean, "item_id": item_id,
+                    "seller": seller, "match": match, "sku": sku, "video_ids": videos, "listing_mode": None})
+                response["Cache-Control"] = "no-store"
+                return response
             return Response({"status": "verified_listing", "candidate_only": True,
                 "account": account, "marketplace_id": marketplace, "ean": ean, "item_id": item_id,
                 "seller": seller, "match": match, "sku": sku, "video_ids": listing.get("video_ids")})
