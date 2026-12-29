@@ -120,3 +120,57 @@ class TestModernPreflight(SimpleTestCase):
             self.assertNotIn(TOKEN, str(response.data))
             self.assertNotIn("video_ids", response.data)
             http.assert_called_once()
+
+    def test_documented_graphql_error_codes_are_classified_without_raw_data(self):
+        client = EbayOAuthClient(config=PROD, ru_name="fake")
+        cases = (
+            ("FORBIDDEN", 403, "modern_auth_refused", None),
+            ("BAD_INPUT_VALUE", 409, "modern_read_unconfirmed", "provider_bad_input"),
+            ("RATE_LIMITED", 409, "modern_read_unconfirmed", "provider_rate_limited"),
+            ("INTERNAL_SERVER_ERROR", 409, "modern_read_unconfirmed", "provider_internal"),
+            (TOKEN, 409, "modern_read_unconfirmed", "provider_graphql_error"),
+            (None, 409, "modern_read_unconfirmed", "provider_graphql_error"),
+        )
+        for code, status, outcome, reason in cases:
+            result = {"errors": [{"message": TOKEN, "extensions": {"errorCode": code}}], "data": None}
+            with patch("ebay_service.views.EbayOAuthClient", return_value=client), \
+                 patch.object(client, "seller_user_id", return_value=SELLER), \
+                 patch.object(client, "listing", return_value=listing([])), \
+                 patch.object(client, "_seller_access_token", return_value=TOKEN), \
+                 patch.object(client, "seller_user_id_for_token", return_value=SELLER), \
+                 patch.object(EbayListingRead, "_http", return_value=(200, {}, json.dumps(result).encode())) as http:
+                response = self.request()
+            self.assertEqual(response.status_code, status)
+            self.assertEqual(response.data["status"], outcome)
+            self.assertEqual(response.data.get("reason"), reason)
+            self.assertNotIn(TOKEN, str(response.data))
+            self.assertNotIn("video_ids", response.data)
+            http.assert_called_once()
+
+    def test_listing_evidence_diagnostics_remain_holds(self):
+        client = EbayOAuthClient(config=PROD, ru_name="fake")
+        for key, reason in (("missing", "listing_ean_missing"), ("mismatch", "listing_ean_mismatch"),
+                            ("status", "listing_status_unknown"), ("partial", "listing_partial"),
+                            ("null", "listing_unavailable")):
+            data = json.loads(graph([])[2])
+            row = data["data"]["sellerListings"]["listings"][0]
+            if key == "partial":
+                row["__typename"] = "ListingPartialSuccess"
+            elif key == "null":
+                row["listing"] = None
+            elif key == "status":
+                row["listing"]["listingTerms"]["lifecycleTerms"]["onHold"] = None
+            else:
+                row["listing"]["items"][0]["itemSellerProduct"]["productIdentifiers"]["globalIdentifiers"]["ean"] = None if key == "missing" else "4067282074392"
+            with patch("ebay_service.views.EbayOAuthClient", return_value=client), \
+                 patch.object(client, "seller_user_id", return_value=SELLER), \
+                 patch.object(client, "listing", return_value=listing([])), \
+                 patch.object(client, "_seller_access_token", return_value=TOKEN), \
+                 patch.object(client, "seller_user_id_for_token", return_value=SELLER), \
+                 patch.object(EbayListingRead, "_http", return_value=(200, {}, json.dumps(data).encode())) as http:
+                response = self.request()
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.data["reason"], reason)
+            self.assertTrue(response.data["candidate_only"])
+            self.assertNotIn("video_ids", response.data)
+            http.assert_called_once()
