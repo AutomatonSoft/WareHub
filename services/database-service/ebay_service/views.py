@@ -272,11 +272,29 @@ class EbayListingEANLookupAPIView(APIView):
                         return Response({"status": "modern_auth_refused", "candidate_only": True}, status=403)
                     if code == "EBAY_PREFLIGHT_PRODUCTION_ONLY":
                         return Response({"status": "modern_environment_unsupported", "candidate_only": True}, status=409)
-                    return Response({"status": "modern_read_unconfirmed", "candidate_only": True}, status=409)
+                    reason = {
+                        "EBAY_GRAPHQL_RATE_LIMITED": "provider_rate_limited",
+                        "EBAY_GRAPHQL_BAD_INPUT": "provider_bad_input",
+                        "EBAY_GRAPHQL_INTERNAL": "provider_internal",
+                        "EBAY_GRAPHQL_ERROR": "provider_graphql_error",
+                        "EBAY_GRAPHQL_OUTCOME_UNKNOWN": "provider_response_unknown",
+                        "EBAY_HTTP_OUTCOME_UNKNOWN": "provider_http_unknown",
+                        "EBAY_WIRE_OUTCOME_UNKNOWN": "provider_transport_unknown",
+                        "EBAY_LISTING_PARTIAL": "listing_partial",
+                        "EBAY_LISTING_UNAVAILABLE": "listing_unavailable",
+                        "EBAY_LISTING_STATUS_UNKNOWN": "listing_status_unknown",
+                        "EBAY_LISTING_EAN_MISSING": "listing_ean_missing",
+                        "EBAY_LISTING_EAN_MISMATCH": "listing_ean_mismatch",
+                        "EBAY_LISTING_NOT_PROVEN": "listing_not_proven",
+                        "EBAY_SELLER_IDENTITY_UNKNOWN": "seller_identity_unknown",
+                        "EBAY_EXISTING_VIDEO_UNKNOWN": "existing_video_unknown",
+                    }.get(code, "unconfirmed")
+                    return Response({"status": "modern_read_unconfirmed", "candidate_only": True,
+                                     "reason": reason}, status=409)
                 except EbayApiError as error:
                     status = 403 if error.status_code in (401, 403) else 502
                     return Response({"status": "modern_auth_refused" if status == 403 else "modern_read_unconfirmed",
-                                     "candidate_only": True}, status=status)
+                                     "candidate_only": True, "reason": "seller_auth_refused" if status == 403 else "seller_token_or_identity_unconfirmed"}, status=status)
                 response = Response({"status": "modern_verified_listing", "candidate_only": True,
                     "account": account, "marketplace_id": marketplace, "ean": ean, "item_id": item_id,
                     "seller": seller, "match": match, "sku": sku, "video_ids": videos, "listing_mode": None})
