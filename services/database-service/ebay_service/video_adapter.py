@@ -58,6 +58,10 @@ def exact_target(snapshot, listing_mode):
     """VGen DispatchIntent.target_snapshot, from a trusted active MarketplaceListing."""
     if listing_mode not in {"legacy", "listing"}:
         raise EbayHold("EBAY_INVENTORY_LISTING_REQUIRES_INVENTORY_API")
+    return _exact_read_target(snapshot)
+
+
+def _exact_read_target(snapshot):
     if (snapshot.get("marketplace"), snapshot.get("account_reference"), snapshot.get("storefront"), snapshot.get("locale")) != ("ebay", "jv", "EBAY_DE", "de-DE"):
         raise EbayHold("EBAY_TARGET_SCOPE")
     if not _ean(snapshot.get("source_ean")) or snapshot.get("marketplace_ean") != snapshot["source_ean"] or not isinstance(snapshot.get("listing_id"), str) or not re.fullmatch(r"[1-9][0-9]{0,18}",snapshot["listing_id"]):
@@ -77,9 +81,9 @@ def _videos(value):
     return [_video_id(v.get("videoId") if type(v) is dict else None) for v in value]
 
 
-class EbayVideo:
-    def __init__(self, access_token, snapshot, listing_mode, exchange=None):
-        self.listing_id,self.ean=exact_target(snapshot,listing_mode)
+class EbayListingRead:
+    def __init__(self, access_token, snapshot, exchange=None):
+        self.listing_id,self.ean=_exact_read_target(snapshot)
         if not isinstance(access_token,str) or not access_token or any(c in access_token for c in "\r\n"):
             raise EbayHold("EBAY_AUTH_REQUIRED")
         self._token=access_token
@@ -111,6 +115,7 @@ class EbayVideo:
         if url==GRAPHQL:headers["X-EBAY-C-MARKETPLACE-ID"]="EBAY_DE"
         if content_type:headers["Content-Type"]=content_type
         status,resp_headers,raw=self._exchange(method,url,headers,body)
+        if status in (401, 403):raise EbayHold("EBAY_SELLER_AUTH_REFUSED")
         if status!=expected:raise EbayHold("EBAY_HTTP_OUTCOME_UNKNOWN")
         return resp_headers,raw
 
@@ -134,9 +139,22 @@ class EbayVideo:
             terms=listing["listingTerms"]["lifecycleTerms"]
             items=listing["items"]
             if terms["listingStatus"]!="ACTIVE" or terms["onHold"] is not False or len(items)!=1 or items[0]["itemSellerProduct"]["productIdentifiers"]["globalIdentifiers"]["ean"]!=self.ean:raise ValueError
-            return _videos(listing["sellerProduct"]["videos"])
+            product=listing.get("sellerProduct")
+            videos=product.get("videos") if isinstance(product,dict) else None
+            return _videos(videos) if videos is not None else None
         except (KeyError,TypeError,ValueError,IndexError):
             raise EbayHold("EBAY_LISTING_NOT_PROVEN") from None
+
+
+class EbayVideo(EbayListingRead):
+    def __init__(self, access_token, snapshot, listing_mode, exchange=None):
+        exact_target(snapshot,listing_mode)
+        super().__init__(access_token,snapshot,exchange)
+
+    def read_listing(self):
+        videos=super().read_listing()
+        if videos is None:raise EbayHold("EBAY_EXISTING_VIDEO_UNKNOWN")
+        return videos
 
     def create(self,blob,expected_sha256,title):
         size=_bytes(blob,expected_sha256)
