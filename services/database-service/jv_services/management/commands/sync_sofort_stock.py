@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from database.inventory_audit_service import changed_fields
+from database.kid_number_utils import primary_kid_number
 from database.models import IdempotencyRecord, InventoryChangeLog, Kid, ProductAttributes
 from jv_services import sofort_stage_transport as transport
 from jv_services.sofort_stage_view import SCOPE, _submit_enabled
@@ -54,10 +56,10 @@ class Command(BaseCommand):
             if type(local) is not int or local < 0:
                 raise CommandError("Invalid local stock")
             # A feed row may be old or absent; never push based only on an old page.
-            if push and local != baseline["stock"]:
+            if (push and local != baseline["stock"]) or (remote is None and not page["hasMore"]):
                 status, remote = transport.lookup(pk)
                 if status != 200:
-                    raise CommandError(f"Shopware item read HTTP {status}; no push")
+                    raise CommandError(f"Shopware item read HTTP {status}; stock not confirmed")
             result = "unchanged"
             if remote:
                 if (remote["externalId"] != key or remote["productId"] != baseline["productId"]
@@ -78,9 +80,10 @@ class Command(BaseCommand):
                         previous = attrs.quantity
                         attrs.quantity = new
                         attrs.save(update_fields=("quantity", "updated_at"))
-                        InventoryChangeLog.objects.create(kid=kid, action="shopware_sofort_stock", actor_login="shopware-stage",
-                            changes=[{"field":"attributes.quantity","old":previous,"new":new}],
-                            metadata={"externalId":key,"stockRevision":rev})
+                        InventoryChangeLog.objects.create(kid=kid, action="product_updated", actor_login="shopware-stage",
+                            actor_name="Shopware Stage", place=kid.place or "",kid_number=primary_kid_number(kid.kid_number),
+                            changes=changed_fields({"attributes.quantity":previous},{"attributes.quantity":new}),
+                            metadata={"source":"shopware_sofort_stock","externalId":key,"stockRevision":rev})
                         result = "pulled"
                     elif local != new and push:
                         status, receipt = transport.submit({"externalId":key,"stock":local,"stockRevision":rev})

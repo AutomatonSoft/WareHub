@@ -26,6 +26,7 @@ class StockSyncTest(TestCase):
         self.page=self.enterContext(patch.object(transport,"stock_page"))
         self.submit=self.enterContext(patch.object(transport,"submit"))
         self.lookup=self.enterContext(patch.object(transport,"lookup"))
+        self.lookup.return_value=(200,self.receipt)
         self.feed()
 
     def feed(self,*rows):
@@ -42,7 +43,7 @@ class StockSyncTest(TestCase):
         self.assertEqual(self.attrs.quantity,0)
         self.sync("--push")
         self.page.assert_called_with(cursor="next")
-        self.assertEqual(InventoryChangeLog.objects.count(),1)
+        self.assertEqual(InventoryChangeLog.objects.get().changes,[{"field":"attributes.quantity","before":1,"after":0}])
         self.feed({**self.receipt,"stockRevision":3,"active":False})
         self.sync("--push")
         self.assertEqual(self.attrs.quantity,1)
@@ -90,4 +91,10 @@ class StockSyncTest(TestCase):
         self.sync("--push")
         self.assertEqual(self.attrs.quantity,1)
         self.assertEqual(InventoryChangeLog.objects.count(),0)
+        self.submit.assert_not_called()
+
+    def test_empty_final_feed_checks_for_removed_item_and_keeps_cursor(self):
+        self.lookup.return_value=(404,{"code":"unknown_external_id"})
+        with self.assertRaisesMessage(CommandError,"404"): self.sync()
+        self.assertFalse(IdempotencyRecord.objects.filter(scope=SCOPE+".stock-sync").exists())
         self.submit.assert_not_called()
