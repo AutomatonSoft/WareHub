@@ -300,6 +300,10 @@ jobs:
           STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN_SECRET: ${{ secrets.STAGE_VGEN_GALLERY_MAPPING_READ_TOKEN }}
           STAGE_SHOPWARE_READ_CLIENT_ID_SECRET: ${{ secrets.STAGE_SHOPWARE_READ_CLIENT_ID }}
           STAGE_SHOPWARE_READ_CLIENT_SECRET_SECRET: ${{ secrets.STAGE_SHOPWARE_READ_CLIENT_SECRET }}
+          STAGE_SHOPWARE_INTAKE_CLIENT_ID_SECRET: ${{ secrets.STAGE_SHOPWARE_INTAKE_CLIENT_ID }}
+          STAGE_SHOPWARE_INTAKE_CLIENT_SECRET_SECRET: ${{ secrets.STAGE_SHOPWARE_INTAKE_CLIENT_SECRET }}
+          STAGE_SHOPWARE_INTAKE_ENABLED_VALUE: ${{ vars.STAGE_SHOPWARE_INTAKE_ENABLED }}
+          STAGE_SHOPWARE_INTAKE_KID_ID_VALUE: ${{ vars.STAGE_SHOPWARE_INTAKE_KID_ID }}
           STAGE_TEMU_CATALOG_KEY: ${{ secrets.STAGE_TEMU_CATALOG_KEY }}
           CATALOG_READ_ENABLED_VALUE: ${{ vars.STAGE_TEMU_CATALOG_READ_ENABLED }}
           CATALOG_EGRESS_PROBE_VALUE: ${{ vars.STAGE_TEMU_CATALOG_EGRESS_PROBE }}
@@ -437,6 +441,21 @@ jobs:
               printf 'JV_SHOPWARE_STAGE_READ_CLIENT_ID=%s\n' "$STAGE_SHOPWARE_READ_CLIENT_ID_SECRET"
               printf 'JV_SHOPWARE_STAGE_READ_CLIENT_SECRET=%s\n' "$STAGE_SHOPWARE_READ_CLIENT_SECRET_SECRET"
             fi
+            if [ -n "${STAGE_SHOPWARE_INTAKE_CLIENT_ID_SECRET:-}" ] || [ -n "${STAGE_SHOPWARE_INTAKE_CLIENT_SECRET_SECRET:-}" ]; then
+              if [ -z "${STAGE_SHOPWARE_INTAKE_CLIENT_ID_SECRET:-}" ] || [ -z "${STAGE_SHOPWARE_INTAKE_CLIENT_SECRET_SECRET:-}" ]; then
+                echo "Incomplete Shopware Stage intake integration credentials." >&2
+                exit 1
+              fi
+              printf 'JV_SHOPWARE_STAGE_INTAKE_CLIENT_ID=%s\n' "$STAGE_SHOPWARE_INTAKE_CLIENT_ID_SECRET"
+              printf 'JV_SHOPWARE_STAGE_INTAKE_CLIENT_SECRET=%s\n' "$STAGE_SHOPWARE_INTAKE_CLIENT_SECRET_SECRET"
+            fi
+            case "${STAGE_SHOPWARE_INTAKE_ENABLED_VALUE:-false}" in
+              true) [[ "${STAGE_SHOPWARE_INTAKE_KID_ID_VALUE:-}" =~ ^[1-9][0-9]*$ ]] || { echo "Set the exact pilot KID before enabling Stage intake." >&2; exit 1; } ;;
+              false) ;;
+              *) echo "Invalid Stage intake enable flag." >&2; exit 1 ;;
+            esac
+            printf 'JV_SHOPWARE_STAGE_INTAKE_ENABLED=%s\n' "${STAGE_SHOPWARE_INTAKE_ENABLED_VALUE:-false}"
+            printf 'JV_SHOPWARE_STAGE_INTAKE_KID_ID=%s\n' "${STAGE_SHOPWARE_INTAKE_KID_ID_VALUE:-}"
           } > "$candidate_dir/.env.override"
           python3 infra/scripts/build-runtime-env.py \
             --template infra/deploy/stage/env.stage.sanitized.template \
