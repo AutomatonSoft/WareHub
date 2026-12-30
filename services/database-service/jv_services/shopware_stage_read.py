@@ -23,6 +23,9 @@ _BEARER = re.compile(r"[A-Za-z0-9._~+/-]{1,8192}={0,2}")
 class Resource(str, Enum):
     PRODUCT = "product"
     CATEGORY = "category"
+    CATEGORY_ATTRIBUTE = "jv-catalog-category-attribute"
+    PROPERTY_GROUP = "property-group"
+    PROPERTY_OPTION = "property-group-option"
     MAIN_CATEGORY = "main-category"
     SALES_CHANNEL = "sales-channel"
     SALES_CHANNEL_DOMAIN = "sales-channel-domain"
@@ -43,7 +46,12 @@ _FIELDS = MappingProxyType({
     Resource.PRODUCT: ("id", "productNumber", "ean", "active", "parentId", "taxId", "manufacturerId",
                        "deliveryTimeId", "coverId", "categoryIds", "childCount", "name", "description",
                        "stock", "manufacturerNumber", "metaTitle", "metaDescription", "keywords"),
-    Resource.CATEGORY: ("id", "parentId", "name", "active", "visible"),
+    Resource.CATEGORY: ("id", "parentId", "name", "active", "visible", "level", "path", "childCount", "type", "translated"),
+    Resource.CATEGORY_ATTRIBUTE: ("id", "categoryId", "categoryGroupId", "attributeId", "attributeName",
+                                  "attributeType", "featureRelevance", "multiValue", "active", "enabled",
+                                  "storage", "propertyGroupId", "customFieldName"),
+    Resource.PROPERTY_GROUP: ("id", "name", "translated"),
+    Resource.PROPERTY_OPTION: ("id", "groupId", "name", "position", "translated"),
     Resource.MAIN_CATEGORY: ("id", "salesChannelId", "productId", "categoryId"),
     Resource.SALES_CHANNEL: ("id", "name", "active", "languageId", "currencyId", "navigationCategoryId"),
     Resource.SALES_CHANNEL_DOMAIN: ("id", "url", "salesChannelId", "languageId", "currencyId"),
@@ -193,6 +201,11 @@ def _project(resource: Resource, row: object) -> dict:
         value = row[name]
         if name == "categoryIds" and isinstance(value, list) and all(_valid_id(item) for item in value):
             projected[name] = value
+        elif name == "translated" and resource in {Resource.CATEGORY, Resource.PROPERTY_GROUP, Resource.PROPERTY_OPTION} and isinstance(value, dict):
+            translated_name = value.get("name")
+            if translated_name is not None and not isinstance(translated_name, str):
+                raise StageReadError("invalid_catalog_record")
+            projected[name] = {"name": translated_name}
         elif value is None or type(value) in {str, int, bool, float}:
             projected[name] = value
         else:
@@ -223,7 +236,10 @@ def _http_error(status: int, *, authenticated: bool) -> StageReadError:
 def _exchange(method: str, path: str, body: dict | None, bearer: str | None, *, language_id: str | None = None) -> dict:
     if not _allowed_request(method, path, has_body=body is not None, authenticated=bearer is not None):
         raise StageReadError("request_not_allowed")
-    if language_id is not None and (bearer is None or method != "GET" or not _valid_id(language_id)):
+    localized_search = method == "POST" and path in {
+        "/api/search/category", "/api/search/jv-catalog-category-attribute", "/api/search/property-group", "/api/search/property-group-option",
+    }
+    if language_id is not None and (bearer is None or (method != "GET" and not localized_search) or not _valid_id(language_id)):
         raise StageReadError("read_language_context_invalid")
     # Direct HTTPSConnection has no proxy or redirect machinery. Do not enable
     # debug logging or SSL key logging; require the OS trusted CA certificate set.
@@ -231,7 +247,7 @@ def _exchange(method: str, path: str, body: dict | None, bearer: str | None, *, 
     context.load_default_certs()
     conn = http.client.HTTPSConnection(_STAGE_HOST, port=443, timeout=_TIMEOUT_SECONDS, context=context)
     try:
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", "User-Agent": "WareHub/1.0"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         if language_id is not None:
