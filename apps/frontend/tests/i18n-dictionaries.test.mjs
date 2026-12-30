@@ -53,7 +53,7 @@ test("i18n dictionaries: key parity and snapshot", async () => {
   const enSet = new Set(enKeys);
 
   assert.equal(enSet.size, enKeys.length, "EN dictionary contains duplicate keys");
-  assert.equal(enSet.size, 2009, "Unexpected EN key count: dictionary shape changed");
+  assert.equal(enSet.size, 2012, "Unexpected EN key count: dictionary shape changed");
 
   for (const lang of ["ru", "de"]) {
     const entries = byLang.get(lang);
@@ -73,7 +73,7 @@ test("i18n dictionaries: key parity and snapshot", async () => {
   const snapshot = digest(concatenated);
   assert.equal(
     snapshot,
-    "25f978a463f3fdf2f5b2e9fa41fb68902315dc8b7c405439c05500f2c5a31391",
+    "c5da6d12696acec76e350367234a728fc0764ca295612c9406cd07e74cc57203",
     "i18n dictionary snapshot changed; review and update expected hash intentionally"
   );
 });

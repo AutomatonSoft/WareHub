@@ -107,7 +107,11 @@ export async function fetchOttoCategoryAttributes(categoryId: string, profile?: 
   const payload = await response.json() as OttoCategoriesResponse;
   if (!response.ok) throw new Error(errorMessage(payload, response.status));
   if (!Array.isArray(payload.attributes)) throw new Error("OTTO attributes response did not contain attributes.");
-  return payload.attributes.map(normalizeAttribute).filter((attribute): attribute is OttoCategoryAttribute => Boolean(attribute));
+  const attributes = payload.attributes.map(normalizeAttribute).filter((attribute): attribute is OttoCategoryAttribute => Boolean(attribute));
+  if (payload.attributes.length > 0 && attributes.length === 0) {
+    throw new Error("OTTO returned category attributes without usable IDs or names.");
+  }
+  return attributes;
 }
 
 export type OttoAttributeSuggestion = { id: string; name: string; value: string; evidence: string };
