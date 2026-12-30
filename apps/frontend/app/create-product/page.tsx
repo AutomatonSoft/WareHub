@@ -3221,6 +3221,7 @@ export default function CreateProductPage() {
                       draftKey={`${activeTab}:${activeDraftContextKey}`}
                       reservedEan={activeReservedMarketplaceEan}
                       identityEdited={activeOttoDraftSnapshot?.identityEdited ?? false}
+                      showMissingRequiredAttributes
                       profile={activeOttoProfile ?? "jv"}
                       categoryId={ottoCategoryByTab[activeTab] ?? ""}
                       categoryName={ottoCategoryNameByTab[activeTab] ?? ""}

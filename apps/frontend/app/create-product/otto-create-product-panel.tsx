@@ -52,6 +52,10 @@ type Props = {
 };
 
 type OttoProductAttribute = { id: string; label: string; value: string };
+type CategoryAttributeResult =
+  | { key: string; items: OttoCategoryAttribute[] }
+  | { key: string; error: string };
+const EMPTY_CATEGORY_ATTRIBUTES: OttoCategoryAttribute[] = [];
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <label className="flex min-w-0 flex-col gap-1.5"><span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-foreground/65">{label}</span>{children}</label>;
@@ -91,8 +95,12 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
   const t = useLabels();
   const lang = useLanguage();
   const [draft, setDraft] = useState<OttoCreateProductDraft>(initialDraft);
-  const [categoryAttributes, setCategoryAttributes] = useState<OttoCategoryAttribute[]>([]);
-  const [attributeError, setAttributeError] = useState<string | null>(null);
+  const [attributeResult, setAttributeResult] = useState<CategoryAttributeResult | null>(null);
+  const categoryKey = JSON.stringify([profile, categoryId]);
+  const currentAttributeResult = categoryId && attributeResult?.key === categoryKey ? attributeResult : null;
+  const categoryAttributes = currentAttributeResult && "items" in currentAttributeResult ? currentAttributeResult.items : EMPTY_CATEGORY_ATTRIBUTES;
+  const attributeError = currentAttributeResult && "error" in currentAttributeResult ? currentAttributeResult.error : "";
+  const attributesLoading = Boolean(categoryId && !currentAttributeResult);
   const onDraftChangeRef = useRef(onDraftChange);
   const sourceDraftRef = useRef(initialDraft);
   const dirtyDraftKeyRef = useRef<string | null>(null);
@@ -128,20 +136,17 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
     });
   }, [categoryName]);
   useEffect(() => {
-    setAttributeError(null);
-    if (!categoryId) { setCategoryAttributes([]); return; }
+    if (!categoryId) return;
     let active = true;
-    setCategoryAttributes([]);
     void fetchOttoCategoryAttributes(categoryId, profile).then((items) => {
-      if (active) setCategoryAttributes(items);
+      if (active) setAttributeResult({ key: categoryKey, items });
     }).catch((error: unknown) => {
       if (active) {
-        setCategoryAttributes([]);
-        setAttributeError(error instanceof Error ? error.message : "OTTO category attributes could not be loaded.");
+        setAttributeResult({ key: categoryKey, error: error instanceof Error ? error.message : "OTTO category attributes could not be loaded." });
       }
     });
     return () => { active = false; };
-  }, [categoryId, profile]);
+  }, [categoryId, categoryKey, profile]);
   useEffect(() => {
     setDraft((current) => {
       const next = applyOttoDefaultAttributes(current, productAttributes, categoryAttributes);
@@ -200,15 +205,21 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
     .filter((attribute) => !draft.removedAttributeIds.includes(attribute.id))
     .map((attribute) => ({ ...attribute, value: draft.attributeOverrides[attribute.id] ?? attribute.values.join(", ") }));
   const selectedAttributeNames = new Set(selectedAttributes.map((attribute) => attribute.label.trim().toLocaleLowerCase()));
-  const availableCategoryAttributes = categoryAttributes.filter((attribute) =>
-    !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase()) && !(attribute.id in draft.additionalAttributes),
-  );
   const additionalAttributes = categoryAttributes.filter((attribute) =>
     attribute.id in draft.additionalAttributes
     || (showMissingRequiredAttributes && !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase())
       && (getOttoAttributeImportance(attribute) === "required"
         || (getOttoAttributeImportance(attribute) === "recommended" && !draft.removedAttributeIds.includes(attribute.id)))),
   );
+  const additionalAttributeIds = new Set(additionalAttributes.map((attribute) => attribute.id));
+  const availableCategoryAttributes = categoryAttributes.filter((attribute) =>
+    !selectedAttributeNames.has(attribute.name.trim().toLocaleLowerCase()) && !additionalAttributeIds.has(attribute.id),
+  );
+  const attributePlaceholder = !categoryId ? t.ottoSelectCategoryFirst
+    : attributesLoading ? t.ottoAttributesLoading
+    : attributeError ? t.ottoAttributesUnavailable
+    : availableCategoryAttributes.length > 0 ? t.ottoAddAttribute
+    : categoryAttributes.length > 0 ? t.ottoNoMoreAttributes : t.ottoNoAttributes;
   const missingAttributeMessage = (name: string, value: string, metadata?: OttoCategoryAttribute) =>
     showMissingRequiredAttributes && metadata && getOttoAttributeImportance(metadata) === "required" && !normalizeOttoAttributeValues(name, value, metadata.allowedValues).length
       ? t.fieldRequired.replace("{field}", name)
@@ -250,7 +261,6 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
 
   return (
     <div className="space-y-4">
-      {attributeError ? <p role="alert" className="text-sm text-destructive">{attributeError}</p> : null}
       <Field label={t.ottoProductLine}><Input name="productLine" maxLength={OTTO_PRODUCT_LINE_MAX_LENGTH} value={draft.productLine} onChange={(event) => update("productLine", event.target.value)} /></Field>
       <div className="grid gap-3 md:grid-cols-3">
         <Field label={t.ottoProductReference}><Input name="productReference" value={draft.productReference} onChange={(event) => update("productReference", event.target.value)} /></Field>
@@ -295,7 +305,7 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
         ))}
       </div>
       <MarketplaceFieldGroup name="description"><Field label={t.descriptionLabel}><Textarea value={draft.description} onChange={(event) => update("description", event.target.value)} className="min-h-40" /></Field></MarketplaceFieldGroup>
-      {selectedAttributes.length > 0 || draft.category ? (
+      {selectedAttributes.length > 0 || categoryId || draft.category ? (
         <MarketplaceFieldGroup name="attributes">
         <section className="flex flex-col gap-3" aria-label={t.ottoCategoryAttributes}>
           <OttoAiAttributes key={`${draftKey}:${categoryId}`} categoryId={categoryId} draftKey={draftKey} draft={draft} sourceProduct={sourceProduct} productAttributes={productAttributes} onChange={(next) => {
@@ -303,6 +313,7 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
             setDraft(next);
             onDraftChangeRef.current(next);
           }} />
+          {attributeError ? <p role="alert" className="text-sm text-destructive">{attributeError}</p> : null}
           <div className="flex items-center justify-between gap-3">
             <h3 className="text-sm font-semibold uppercase">{t.attributes}</h3>
             <Select
@@ -311,9 +322,9 @@ export function OttoCreateProductPanel({ initialDraft, draftKey, reservedEan = "
                 const attribute = categoryAttributes.find((item) => item.id === attributeId);
                 if (attribute) updateAdditionalAttribute(attribute, "");
               }}
-              disabled={!draft.category || availableCategoryAttributes.length === 0}
+              disabled={!categoryId || availableCategoryAttributes.length === 0}
             >
-                <SelectTrigger className="w-56"><SelectValue placeholder={!draft.category ? t.ottoSelectCategoryFirst : availableCategoryAttributes.length ? t.ottoAddAttribute : t.ottoNoAttributes} /></SelectTrigger>
+                <SelectTrigger className="w-56"><SelectValue placeholder={attributePlaceholder} /></SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
                     {availableCategoryAttributes.map((attribute) => <SelectItem key={attribute.id} value={attribute.id}>{attribute.name}</SelectItem>)}

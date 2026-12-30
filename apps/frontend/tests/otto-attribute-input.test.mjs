@@ -23,6 +23,46 @@ function renderInput(props) {
   });
 }
 
+test("Create Product enables empty required fields in the shared OTTO form", () => {
+  const source = readFileSync(new URL("../app/create-product/page.tsx", import.meta.url), "utf8");
+  const tree = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const panels = [];
+  function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === "OttoCreateProductPanel") panels.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  assert.ok(panels.length > 0);
+  for (const panel of panels) {
+    assert.ok(panel.attributes.properties.some(prop =>
+      ts.isJsxAttribute(prop) && prop.name.getText(tree) === "showMissingRequiredAttributes" && !prop.initializer,
+    ));
+  }
+});
+
+test("OTTO category loading distinguishes empty metadata from an unusable or failed response", async () => {
+  const code = extractFunctions("../app/create-product/otto-categories-api.ts", ["errorMessage", "normalizeAttribute", "fetchOttoCategoryAttributes"]);
+  const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const fetchWith = (payload, status = 200) => {
+    const exports = {};
+    runInNewContext(compiled, {
+      exports,
+      normalizeOttoFeatureRelevance,
+      apiFetch: async (_url, request) => {
+        assert.deepEqual(JSON.parse(request.body), { categoryId: "116440", profile: "xl" });
+        return { ok: status === 200, status, json: async () => payload };
+      },
+    });
+    return exports.fetchOttoCategoryAttributes("116440", "xl");
+  };
+  assert.equal((await fetchWith({ attributes: [] })).length, 0);
+  const [attribute] = await fetchWith({ attributes: [{ attributeId: "width", name: "Breite", relevance: "high", featureRelevance: "LEGAL" }] });
+  assert.equal(attribute.relevance, "HIGH");
+  assert.equal(getOttoAttributeImportance(attribute), "required");
+  await assert.rejects(fetchWith({ attributes: [{ relevance: "HIGH" }] }), /without usable IDs or names/);
+  await assert.rejects(fetchWith({ detail: "OTTO category cache is temporarily unavailable." }, 503), /cache is temporarily unavailable/);
+});
+
 test("actual OTTO gender input is a single select and normalizes Neutral", () => {
   const changes = [];
   const input = renderInput({ name: "Geschlecht", value: "Neutral", onChange: (value) => changes.push(value) });
