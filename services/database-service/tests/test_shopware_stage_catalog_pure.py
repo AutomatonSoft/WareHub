@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from jv_services.shopware_stage_catalog import (
-    Binding, attribute_owner, attributes, children, options,
+    Binding, attributes, children, options,
 )
 from jv_services.shopware_stage_read import Resource, StageReadError, _allowed_request
 
@@ -35,7 +35,7 @@ class Reader:
             OTHER: row(OTHER, 3, ["a"*32, "b"*32], "Other channel"),
         }
         self.attr = {"id": ATTRIBUTE, "categoryId": L3, "active": True, "enabled": True,
-                     "attributeName": "Material", "attributeType": "synthetic", "propertyGroupId": GROUP}
+                     "attributeName": "Material", "attributeType": "STRING", "propertyGroupId": GROUP}
     def _detail_with_bearer(self, token, resource, item_id, **kwargs):
         if resource == Resource.CATEGORY_ATTRIBUTE and item_id == ATTRIBUTE:
             return self.attr
@@ -58,12 +58,42 @@ class TestCatalog(unittest.TestCase):
 
     @patch("jv_services.shopware_stage_catalog._exchange")
     def test_level_four_uses_level_three_attributes(self, exchange):
-        exchange.return_value = {"total": 1, "data": [self.reader.attr]}
+        exchange.side_effect = [{"total": 0, "data": []}, {"total": 1, "data": [self.reader.attr]}]
         result = attributes(self.reader, "test", BOUND, L4, 1)
         self.assertEqual(result["owner"]["id"], L3)
         self.assertEqual(result["items"][0]["attributeName"], "Material")
-        self.assertEqual(exchange.call_args.args[2]["filter"][0]["value"], L3)
-        self.assertEqual(attribute_owner(self.reader, "test", BOUND, L3)["id"], L3)
+        self.assertEqual([c.args[2]["filter"][0]["value"] for c in exchange.call_args_list], [L4, L3])
+
+    @patch("jv_services.shopware_stage_catalog._exchange")
+    def test_level_four_uses_its_own_mappings_first(self, exchange):
+        own = {**self.reader.attr, "categoryId": L4}
+        exchange.return_value = {"total": 1, "data": [own]}
+        result = attributes(self.reader, "test", BOUND, L4, 1)
+        self.assertEqual(result["owner"]["level"], 4)
+        self.assertEqual(result["owner"]["id"], L4)
+        self.assertEqual(exchange.call_count, 1)
+
+    @patch("jv_services.shopware_stage_catalog._exchange")
+    def test_no_fallback_above_three(self, exchange):
+        common = [{"id": str(i+1) * 32, "name": name} for i, name in enumerate(
+            ["Farbe", "Material", "Breite", "Höhe", "Tiefe"])]
+        exchange.side_effect = [{"total": 0, "data": []}, {"total": 0, "data": []}, {"total": 5, "data": common}]
+        result = attributes(self.reader, "test", BOUND, L4, 1)
+        self.assertIsNone(result["owner"])
+        self.assertEqual(result["reason"], "default_attributes")
+        self.assertEqual(result["total"], 5)
+        self.assertEqual([c.args[2]["filter"][0]["value"] for c in exchange.call_args_list[:2]], [L4, L3])
+        self.assertEqual([x["attributeType"] for x in result["items"]], ["STRING","STRING","FLOAT","FLOAT","FLOAT"])
+
+    @patch("jv_services.shopware_stage_catalog._exchange")
+    def test_level_five_uses_nearest_mapped_parent_four(self, exchange):
+        l5 = "a" * 32
+        self.reader.rows[l5] = row(l5, 5, [ROOT, L2, L3, L4], "Deep category")
+        attr4 = {**self.reader.attr, "categoryId": L4}
+        exchange.side_effect = [{"total": 0, "data": []}, {"total": 1, "data": [attr4]}]
+        result = attributes(self.reader, "test", BOUND, l5, 1)
+        self.assertEqual(result["owner"]["id"], L4)
+        self.assertEqual(exchange.call_count, 2)
 
     @patch("jv_services.shopware_stage_catalog._exchange")
     def test_level_two_no_attribute_query(self, exchange):
@@ -75,7 +105,7 @@ class TestCatalog(unittest.TestCase):
     def test_other_store_and_inactive_not_selectable(self, exchange):
         with self.assertRaisesRegex(StageReadError, "outside_navigation"):
             attributes(self.reader, "test", BOUND, OTHER, 1)
-        self.reader.rows[L3]["active"] = False
+        self.reader.rows[L4]["active"] = False
         with self.assertRaisesRegex(StageReadError, "category_unverified"):
             attributes(self.reader, "test", BOUND, L4, 1)
         exchange.assert_not_called()
@@ -88,14 +118,27 @@ class TestCatalog(unittest.TestCase):
 
     @patch("jv_services.shopware_stage_catalog._exchange")
     def test_options_only_for_exact_attribute_group(self, exchange):
-        exchange.return_value = {"total": 1, "data": [{"id": OPTION, "groupId": GROUP, "name": None,
-                      "translated": {"name": "synthetic option"}}]}
+        mapping = {"total": 1, "data": [self.reader.attr.copy()]}
+        exchange.side_effect = [{"total": 0, "data": []}, mapping, {"total": 1, "data": [
+            {"id": OPTION, "groupId": GROUP, "name": None, "translated": {"name": "synthetic option"}}]}]
         result = options(self.reader, "test", BOUND, L4, ATTRIBUTE, 1)
         self.assertEqual(result["items"][0]["name"], "synthetic option")
         self.assertEqual(exchange.call_args.args[2]["filter"][0]["value"], GROUP)
-        self.reader.attr["categoryId"] = OTHER
+        exchange.side_effect = [{"total": 0, "data": []}, mapping]
         with self.assertRaisesRegex(StageReadError, "group_unverified"):
-            options(self.reader, "test", BOUND, L4, ATTRIBUTE, 1)
+            options(self.reader, "test", BOUND, L4, OTHER, 1)
+
+    @patch("jv_services.shopware_stage_catalog._exchange")
+    def test_variation_theme_prioritized_across_all_pages(self, exchange):
+        mappings = [{**self.reader.attr, "id": f"{i+100:032x}", "categoryId": L4,
+                     "attributeName": f"Attr {i:03d}", "featureRelevance": None} for i in range(501)]
+        mappings[-1]["featureRelevance"] = "PRODUCT_DETAILS|VARIATION_THEME"
+        exchange.side_effect = [{"total": 501, "data": mappings[:500]},
+                                {"total": 501, "data": mappings[500:]}]
+        result = attributes(self.reader, "test", BOUND, L4, 1)
+        self.assertEqual(result["items"][0]["id"], mappings[-1]["id"])
+        self.assertEqual(result["total"], 501)
+        self.assertTrue(result["has_more"])
 
     def test_transport_never_allows_write(self):
         for route in ("/api/category", "/api/jv-catalog-category-attribute", "/api/property-group-option"):

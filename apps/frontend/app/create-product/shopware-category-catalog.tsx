@@ -4,15 +4,19 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "../../lib/api/client";
 import { syncDatabaseServiceSession } from "../services-session";
 import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 
 type Category = { id: string; name: string | null; level: number; childCount: number; type: string; active: boolean };
 type Attribute = {
   id: string; attributeName: string; attributeType: string | number | null;
   multiValue: boolean; storage: string | null; propertyGroupId: string | null; customFieldName: string | null;
+  featureRelevance?: string | null;
 };
 type Page<T> = { items: T[]; total: number; page: number; has_more: boolean };
-type AttributePage = Page<Attribute> & { owner: { id: string; name: string; level: 3 } | null };
+type AttributePage = Page<Attribute> & { owner: { id: string; name: string | null; level: number } | null };
 type Option = { id: string; name: string };
+export type ShopwareSofortAttribute = { propertyGroupId: string; values: string[] };
+export type ShopwareCatalogSelection = { categoryId: string; attributes: ShopwareSofortAttribute[] };
 
 const sites = [["JV_DE", "JV DE"], ["JV_AT", "JV AT"], ["JV_CH", "JV CH"], ["JV_CO_UK", "JV UK"]] as const;
 
@@ -44,7 +48,7 @@ function useCatalogPage<T>(site: string, params: Record<string, string>, enabled
         if (!active) return;
         setState(previous => ({
           key,
-          page: { ...result, items: requested > 1 && previous?.key === key ? [...previous.page.items, ...result.items] : result.items },
+          page: { ...result, items: requested > 1 && previous?.key === key && previous.owner?.id === result.owner?.id ? [...previous.page.items, ...result.items] : result.items },
           owner: result.owner,
         }));
       }).catch(e => { if (active) setError(e instanceof Error ? e.message : "Не удалось загрузить справочник."); })
@@ -73,7 +77,7 @@ function Branch({ site, parent, selected, onSelect }: {
                 onClick={() => setExpanded(previous => { const next = new Set(previous); next.has(node.id) ? next.delete(node.id) : next.add(node.id); return next; })}>{expanded.has(node.id) ? "−" : "+"}</button>
             : <span className="w-7 shrink-0" />}
           <button type="button" className={"rounded px-2 py-1 text-left text-sm " + (selected === node.id ? "bg-primary text-primary-foreground" : "hover:bg-muted")}
-            disabled={!node.active || !node.name} onClick={() => onSelect(node)} aria-pressed={selected === node.id}>{node.name ?? "Без названия"} <span className="text-xs opacity-75">· ур. {node.level}{!node.active ? " · неактивна" : ""}</span></button>
+            disabled={!node.active || !node.name || node.type !== "page"} onClick={() => onSelect(node)} aria-pressed={selected === node.id}>{node.name ?? "Без названия"} <span className="text-xs opacity-75">· ур. {node.level}{!node.active ? " · неактивна" : ""}</span></button>
         </div>
         {expanded.has(node.id) && <div className="ml-4 border-l pl-2"><Branch key={node.id} site={site} parent={node.id} selected={selected} onSelect={onSelect} /></div>}
       </li>)}
@@ -82,45 +86,73 @@ function Branch({ site, parent, selected, onSelect }: {
   </div>;
 }
 
-function PropertyOptions({ site, category, attribute }: { site: string; category: string; attribute: Attribute }) {
+function AttributeField({ site, category, attribute, values, onChange }: {
+  site: string; category: string; attribute: Attribute; values: string[]; onChange: (values: string[]) => void;
+}) {
   const [enabled, setEnabled] = useState(false);
+  const text = attribute.attributeType === "STRING";
+  const numeric = attribute.attributeType === "FLOAT" || attribute.attributeType === "INTEGER";
+  const editable = !!attribute.propertyGroupId && (text || numeric);
   const { data, error, busy, more } = useCatalogPage<Option>(site, {
     kind: "options", category_id: category, attribute_id: attribute.id,
-  }, enabled);
-  return <div className="mt-1 space-y-1">
-    {!enabled && <Button type="button" size="sm" variant="outline" onClick={() => setEnabled(true)}>Показать значения</Button>}
-    {busy && <p role="status" className="text-xs text-muted-foreground">Загрузка значений…</p>}
+  }, enabled && text && editable);
+  const inputs = values.length ? values : [""];
+  const variation = attribute.featureRelevance?.split("|").includes("VARIATION_THEME");
+  const update = (index: number, value: string) => onChange(inputs.map((item, i) => i === index ? value : item));
+  return <div className="space-y-2 rounded border p-2">
+    <p className="text-sm font-medium">{attribute.attributeName}{variation && <span className="ml-2 rounded bg-muted px-1 text-xs">Вариант</span>}</p>
+    {!editable && <p className="text-xs text-muted-foreground">Тип или идентификатор атрибута не поддержан.</p>}
+    {editable && inputs.map((value, index) => <div className="flex gap-2" key={index}>
+      <Input aria-label={attribute.attributeName + (index ? " " + (index + 1) : "")} value={value}
+        type={numeric ? "number" : "text"} step={numeric ? attribute.attributeType === "INTEGER" ? "1" : "any" : undefined}
+        list={text ? "sw-opts-" + attribute.id : undefined} placeholder={numeric ? "Введите число" : "Выберите или введите значение"}
+        onFocus={() => { if (text) setEnabled(true); }} onChange={event => update(index, event.target.value)} />
+      {attribute.multiValue && inputs.length > 1 && <Button type="button" size="sm" variant="outline" onClick={() => onChange(inputs.filter((_, i) => i !== index))}>−</Button>}
+    </div>)}
+    {editable && attribute.multiValue && <Button type="button" size="sm" variant="outline" disabled={inputs.some(v => !v.trim())} onClick={() => onChange([...inputs, ""])}>Добавить значение</Button>}
+    {text && editable && <datalist id={"sw-opts-" + attribute.id}>{data?.page.items.map(option => <option key={option.id} value={option.name} />)}</datalist>}
+    {busy && <p role="status" className="text-xs text-muted-foreground">Загрузка вариантов…</p>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {data && <ul className="max-h-48 list-disc overflow-auto pl-5 text-xs">{data.page.items.map(o => <li key={o.id}>{o.name}</li>)}</ul>}
-    {data?.page.total === 0 && <p className="text-xs text-muted-foreground">Нет значений</p>}
+    {data?.page.total === 0 && <p className="text-xs text-muted-foreground">Свободный ввод</p>}
     {data?.page.has_more && <Button type="button" size="sm" variant="outline" disabled={busy || !!error} onClick={more}>Ещё значения</Button>}
   </div>;
 }
 
-function AttributeList({ site, node }: { site: string; node: Category }) {
+function AttributeList({ site, node, values, onChange }: {
+  site: string; node: Category; values: Record<string, string[]>; onChange: (group: string, values: string[]) => void;
+}) {
   const { data, error, busy, more } = useCatalogPage<Attribute>(site, { kind: "attributes", category_id: node.id }, node.level >= 3);
   return <div className="space-y-2">
     <p className="font-medium">{node.name}</p>
     {node.level < 3 && <p className="text-sm text-muted-foreground">Выберите категорию третьего уровня или её подраздел.</p>}
     {busy && <p role="status" className="text-sm text-muted-foreground">Загрузка атрибутов…</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {data?.owner && <p className="text-sm text-muted-foreground">Атрибуты категории третьего уровня: {data.owner.name} · {data.page.total}</p>}
-    {data?.owner && data.page.total === 0 && <p className="text-sm text-muted-foreground">Нет активных атрибутов</p>}
-    {data?.page.items.map(attribute => <div key={attribute.id} className="rounded border p-2">
-      <p className="text-sm font-medium">{attribute.attributeName}</p>
-      <p className="text-xs text-muted-foreground">Тип: {attribute.attributeType ?? "не указан"}{attribute.multiValue ? " · Несколько значений" : ""}</p>
-      {attribute.propertyGroupId && <PropertyOptions site={site} category={node.id} attribute={attribute} />}
-    </div>)}
+    {data?.owner && <p className="text-sm text-muted-foreground">{data.owner.id === node.id ? "Атрибуты выбранной категории" : "Наследованы от " + (data.owner.name ?? "родительской категории") + " (ур. " + data.owner.level + ")"} · {data.page.total}</p>}
+    {data && !data.owner && data.page.items.length > 0 && <p className="text-sm text-muted-foreground">Общие атрибуты</p>}
+    {data && data.page.total === 0 && <p className="text-sm text-muted-foreground">Нет активных атрибутов</p>}
+    {data?.page.items.map(attribute => <AttributeField key={attribute.id} site={site} category={node.id} attribute={attribute}
+      values={attribute.propertyGroupId ? values[attribute.propertyGroupId] ?? [] : []}
+      onChange={next => { if (attribute.propertyGroupId) onChange(attribute.propertyGroupId, next); }} />)}
     {data?.page.has_more && <Button type="button" variant="outline" size="sm" disabled={busy || !!error} onClick={more}>Ещё атрибуты</Button>}
   </div>;
 }
 
-export function ShopwareCategoryCatalog() {
+export function ShopwareCategoryCatalog({ onSelectionChange }: { onSelectionChange?: (selection: ShopwareCatalogSelection | null) => void }) {
   const [stage, setStage] = useState(false);
   useEffect(() => { setStage(window.location.hostname === "stagewarehub.automatonsoft.de" || process.env.NEXT_PUBLIC_APP_ENV === "stage"); }, []);
   const [site, setSite] = useState<string>("JV_DE");
   const [opened, setOpened] = useState(false);
   const [selected, setSelected] = useState<Category>();
+  const [values, setValues] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    onSelectionChange?.(selected ? {
+      categoryId: selected.id,
+      attributes: Object.entries(values).flatMap(([propertyGroupId, value]) => {
+        const cleaned = [...new Set(value.map(v => v.trim()).filter(Boolean))];
+        return cleaned.length ? [{ propertyGroupId, values: cleaned }] : [];
+      }),
+    } : null);
+  }, [selected, values, onSelectionChange]);
   const [error, setError] = useState("");
   if (!stage) return null;
   async function open() {
@@ -132,18 +164,18 @@ export function ShopwareCategoryCatalog() {
   }
   return <section aria-label="Каталог Shopware Stage" className="mb-4 space-y-3 rounded-[var(--radius-control)] border border-border p-3">
     <h3 className="font-semibold">Shopware Stage · категории и атрибуты</h3>
-    <p className="text-sm text-muted-foreground">Дерево категорий выбранной витрины. Неактивные категории недоступны для выбора. Атрибуты берутся с третьего уровня. Только просмотр, без создания товара.</p>
+    <p className="text-sm text-muted-foreground">Дерево категорий выбранной витрины. Неактивные категории недоступны для выбора. Начиная с третьего уровня используются собственные атрибуты категории; если их нет, атрибуты ближайшего родителя. Выбранные значения используются для черновика Sofort, отправка отдельная.</p>
     <div className="flex flex-wrap items-center gap-2">
       <label className="text-sm">Витрина <select className="ml-2 rounded border bg-background p-1" value={site}
-        onChange={event => {setSite(event.target.value);setSelected(undefined);setOpened(false);setError("");}}>
+        onChange={event => {setSite(event.target.value);setSelected(undefined);setValues({});setOpened(false);setError("");}}>
         {sites.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       {!opened && <Button type="button" variant="outline" onClick={() => void open()}>Загрузить дерево</Button>}
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {opened && <div className="grid gap-3 lg:grid-cols-2">
-      <div className="max-h-[32rem] overflow-auto rounded border p-2"><Branch key={site} site={site} selected={selected?.id} onSelect={setSelected} /></div>
-      <div className="max-h-[32rem] overflow-auto rounded border p-3">{selected ? <AttributeList key={site + selected.id} site={site} node={selected} /> : <p className="text-sm text-muted-foreground">Выберите категорию, чтобы увидеть атрибуты</p>}</div>
+      <div className="max-h-[32rem] overflow-auto rounded border p-2"><Branch key={site} site={site} selected={selected?.id} onSelect={node => {if (node.id !== selected?.id) {setSelected(node);setValues({});}}} /></div>
+      <div className="max-h-[32rem] overflow-auto rounded border p-3">{selected ? <AttributeList key={site + selected.id} site={site} node={selected} values={values} onChange={(group, next) => setValues(previous => ({...previous, [group]: next}))} /> : <p className="text-sm text-muted-foreground">Выберите категорию, чтобы увидеть атрибуты</p>}</div>
     </div>}
   </section>;
 }

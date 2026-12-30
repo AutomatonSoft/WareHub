@@ -24,6 +24,7 @@ class Resource(str, Enum):
     PRODUCT = "product"
     CATEGORY = "category"
     CATEGORY_ATTRIBUTE = "jv-catalog-category-attribute"
+    PROPERTY_GROUP = "property-group"
     PROPERTY_OPTION = "property-group-option"
     MAIN_CATEGORY = "main-category"
     SALES_CHANNEL = "sales-channel"
@@ -49,6 +50,7 @@ _FIELDS = MappingProxyType({
     Resource.CATEGORY_ATTRIBUTE: ("id", "categoryId", "categoryGroupId", "attributeId", "attributeName",
                                   "attributeType", "featureRelevance", "multiValue", "active", "enabled",
                                   "storage", "propertyGroupId", "customFieldName"),
+    Resource.PROPERTY_GROUP: ("id", "name", "translated"),
     Resource.PROPERTY_OPTION: ("id", "groupId", "name", "position", "translated"),
     Resource.MAIN_CATEGORY: ("id", "salesChannelId", "productId", "categoryId"),
     Resource.SALES_CHANNEL: ("id", "name", "active", "languageId", "currencyId", "navigationCategoryId"),
@@ -199,7 +201,7 @@ def _project(resource: Resource, row: object) -> dict:
         value = row[name]
         if name == "categoryIds" and isinstance(value, list) and all(_valid_id(item) for item in value):
             projected[name] = value
-        elif name == "translated" and resource in {Resource.CATEGORY, Resource.PROPERTY_OPTION} and isinstance(value, dict):
+        elif name == "translated" and resource in {Resource.CATEGORY, Resource.PROPERTY_GROUP, Resource.PROPERTY_OPTION} and isinstance(value, dict):
             translated_name = value.get("name")
             if translated_name is not None and not isinstance(translated_name, str):
                 raise StageReadError("invalid_catalog_record")
@@ -235,7 +237,7 @@ def _exchange(method: str, path: str, body: dict | None, bearer: str | None, *, 
     if not _allowed_request(method, path, has_body=body is not None, authenticated=bearer is not None):
         raise StageReadError("request_not_allowed")
     localized_search = method == "POST" and path in {
-        "/api/search/category", "/api/search/jv-catalog-category-attribute", "/api/search/property-group-option",
+        "/api/search/category", "/api/search/jv-catalog-category-attribute", "/api/search/property-group", "/api/search/property-group-option",
     }
     if language_id is not None and (bearer is None or (method != "GET" and not localized_search) or not _valid_id(language_id)):
         raise StageReadError("read_language_context_invalid")

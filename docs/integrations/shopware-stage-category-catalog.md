@@ -6,9 +6,9 @@ Each branch is loaded on demand and paginated at 100 rows, using Shopware UUIDs;
 categories are shown but cannot be selected. German and regional labels use Shopware's
 effective translated name, not an invented mapping. The provider refuses outside-root IDs.
 
-Attributes belong to the exact ancestor whose Shopware category level is 3. A third-level
-category uses its own ID; a fourth or deeper category uses its confirmed third-level ancestor.
-Levels 1–2 do not load attributes. The custom entity is `jv_catalog_category_attribute`,
+For a selected category at level 3 or deeper, first read its own active/enabled mappings.
+If there are none, use the nearest ancestor with mappings, stopping at level 3. Levels 1–2
+never load attributes. The custom entity is `jv_catalog_category_attribute`,
 officially listed in this instance's Admin OpenAPI. Active/enabled mappings are read by category
 ID. Property option values are read only for the exact mapping's property group, when requested.
 No unknown attribute type or storage value is translated into a create payload.
@@ -27,3 +27,25 @@ category and property group reads succeeded. The actual attribute response/optio
 verified until the Stage administrator checks the access or edge rule for this endpoint.
 The UI shows the refusal rather than an empty or synthetic catalogue. Only metadata is
 read; no product or external write is enabled.
+
+After the Stage permission update, the custom entity returned HTTP 200 with 97,237 mappings.
+Brausegarnituren (level 3) returned 73 active attributes and a property-group option read succeeded.
+Wohnzimmer (level 3) has no active mappings, while Sideboards (level 4) has 159. The owner
+confirmed selecting the deepest available category with fallback to the nearest mapped ancestor.
+
+SPEC-080 also confirms German STRING options with free input, INTEGER/FLOAT numeric
+input, and several values only for multiValue attributes. The UI collects draft values as
+propertyGroupId + values, never by the legacy attribute ID. VARIATION_THEME entries are
+sorted first over the entire mapped category before pagination. When no mappings exist at
+the selected category or its eligible ancestors, the five general property groups are
+resolved by exact unique German names; ambiguous or unavailable metadata is an error.
+A shared Redis cache stores only successful Stage metadata for 24 hours, per integration
+identity and exact resource/query/language/page. OAuth bearer tokens and failures are not
+cached. The previously provisioned Stage Redis endpoint is used; unavailable cache fails
+explicitly rather than repeatedly querying Shopware. The cache is lazy, so large category
+trees do not need to be downloaded in one request.
+
+Real Stage validation: Sideboards has 159 mappings (23 variation-priority in the first 100);
+Duschsäule and Stangenbrause-Set inherit all 73 from Brausegarnituren. Empty Wohnzimmer
+resolves uniquely to Farbe, Material, Breite, Höhe, Tiefe; the actual Farbe property group
+contains 361 options. These reads did not create or update any entities.
