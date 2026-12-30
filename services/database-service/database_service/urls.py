@@ -22,6 +22,7 @@ from database.temuflow_allocated_inventory import TemuAllocatedInventoryAPIView,
 from database.temuflow_views import TemuflowInventoryAPIView, TemuflowInventorySnapshotAPIView, TemuflowAuthoringContextAPIView
 from database.publication_state_views import PublicationStatesAPIView
 from jv_services.shopware_stage_catalog_view import ShopwareStageCatalogAPIView
+from jv_services.sofort_editor_view import SofortEditorView
 from jv_services.sofort_stage_view import SofortStageAPIView
 from django.urls import path
 from rest_framework.permissions import AllowAny
@@ -474,6 +475,7 @@ api_v1_patterns = [
     path("api/v1/xl/rubrics/tree/", XLRubricsTreeAPIView.as_view(), name="xl-rubrics-tree-v1"),
     path("api/v1/jv/rubrics/tree/", JVRubricsTreeAPIView.as_view(), name="jv-rubrics-tree-v1"),
     path("api/v1/jv/shopware/catalog/", ShopwareStageCatalogAPIView.as_view(), name="jv-shopware-stage-catalog"),
+    path("api/v1/jv/shopware/sofort/<int:pk>/editor/", SofortEditorView.as_view(), name="jv-shopware-sofort-editor"),
     path("api/v1/jv/shopware/sofort/<int:pk>/", SofortStageAPIView.as_view(), name="jv-shopware-sofort-stage"),
     path("api/v1/xl/delivery-options/", XLDeliveryOptionsAPIView.as_view(), name="xl-delivery-options-v1"),
     path("api/v1/xl/manufacturers/", XLManufacturersAPIView.as_view(), name="xl-manufacturers-v1"),
