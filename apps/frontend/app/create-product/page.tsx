@@ -1,5 +1,6 @@
 "use client";
 
+import { ShopwareCategoryCatalog } from "./shopware-category-catalog";
 import { optedInShopwareStageSite, ShopwareStageWorkbench } from "../../components/product-editor/shopware-stage-workbench";
 
 import type { ReactNode } from "react";
@@ -3066,6 +3067,7 @@ export default function CreateProductPage() {
 
         {activeTab === "jv" ? (
           <div className="mt-4 rounded-[var(--radius-control)] border border-border/70 bg-background p-4">
+            <ShopwareCategoryCatalog />
             <ShopwareStageWorkbench key={jvArtikelnr || "new-jv"} original={{
               article: jvArtikelnr, ean: asTrimmedString(controller.kidContext?.mainEanJv || sourcePayload.ean),
               name: jvName, description: jvDescription, gross: jvPrice, metaTitle: jvMetaTitle,
