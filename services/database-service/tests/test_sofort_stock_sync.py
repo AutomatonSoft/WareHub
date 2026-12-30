@@ -98,3 +98,9 @@ class StockSyncTest(TestCase):
         with self.assertRaisesMessage(CommandError,"404"): self.sync()
         self.assertFalse(IdempotencyRecord.objects.filter(scope=SCOPE+".stock-sync").exists())
         self.submit.assert_not_called()
+
+    def test_watch_waits_two_minutes_before_second_page(self):
+        with patch("jv_services.management.commands.sync_sofort_stock.time.sleep",side_effect=KeyboardInterrupt) as sleep:
+            with self.assertRaises(KeyboardInterrupt): self.sync("--watch")
+        sleep.assert_called_once_with(120)
+        self.page.assert_called_once_with(cursor=None)

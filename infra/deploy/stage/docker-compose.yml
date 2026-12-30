@@ -304,6 +304,28 @@ services:
       python manage.py runserver 0.0.0.0:8000
       "
 
+  sofort_stock_sync:
+    profiles: ["sofort-stock"]
+    image: ${SERVICES_IMAGE:?SERVICES_IMAGE is required}:${SERVICES_STAGE_TAG:?SERVICES_STAGE_TAG is required}
+    restart: "no" # Never silently retry an ambiguous stock write.
+    command: ["python", "manage.py", "sync_sofort_stock", "--watch", "--push"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: stage
+      DEBUG: "false"
+      SECRET_KEY: ${SERVICES_SECRET_KEY:?SERVICES_SECRET_KEY is required}
+      POSTGRES_DB: ${STAGE_POSTGRES_DB:?STAGE_POSTGRES_DB is required}
+      POSTGRES_USER: ${STAGE_POSTGRES_USER:?STAGE_POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${STAGE_POSTGRES_PASSWORD:?STAGE_POSTGRES_PASSWORD is required}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      JV_SHOPWARE_STAGE_INTAKE_ENABLED: ${JV_SHOPWARE_STAGE_INTAKE_ENABLED:-false}
+      JV_SHOPWARE_STAGE_INTAKE_KID_ID: ${JV_SHOPWARE_STAGE_INTAKE_KID_ID:-}
+      JV_SHOPWARE_STAGE_INTAKE_CLIENT_ID: ${JV_SHOPWARE_STAGE_INTAKE_CLIENT_ID:-}
+      JV_SHOPWARE_STAGE_INTAKE_CLIENT_SECRET: ${JV_SHOPWARE_STAGE_INTAKE_CLIENT_SECRET:-}
+
   jv_batch_worker:
     extends:
       service: services

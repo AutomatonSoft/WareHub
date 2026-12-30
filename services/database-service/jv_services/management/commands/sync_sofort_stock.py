@@ -1,6 +1,7 @@
 """One bounded Shopware Stage stock sync for the configured pilot KID."""
 import os
 import logging
+import time
 from datetime import UTC, datetime
 
 from django.core.management.base import BaseCommand, CommandError
@@ -18,6 +19,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--push", action="store_true")
+        parser.add_argument("--watch", action="store_true", help="Poll every two minutes; stop on any error.")
 
     def handle(self, *args, **opts):
         pk = os.getenv("JV_SHOPWARE_STAGE_INTAKE_KID_ID", "")
@@ -26,7 +28,11 @@ class Command(BaseCommand):
         pk = int(pk)
         key = f"WH-KID-{pk}"
         try:
-            self.sync_one(key, pk, opts["push"])
+            while True:
+                self.sync_one(key, pk, opts["push"])
+                if not opts["watch"]:
+                    return
+                time.sleep(120)
         except CommandError as exc:
             logging.getLogger(__name__).warning("SHOPWARE_SOFORT_STOCK_HELD kid=%d reason=%s", pk, exc)
             raise
