@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabels } from "../../app/use-labels";
 import { JvDescriptionEditor } from "../../app/create-product/jv-description-editor";
+import { ShopwareSofortEditor } from "./shopware-sofort-editor";
 import { ShopwareStageWorkbench } from "./shopware-stage-workbench";
 import { ProductEditorPanelLayout } from "./product-editor-shared-panels";
 import { buildJvChangedFields } from "./product-editor-model";
@@ -506,6 +507,7 @@ export function ProductEditorJvPanel(props: ProductEditorJvPanelProps) {
       }
       topLeft={<>
         <ProductEditorJvCreateForm draft={props.draft} onChange={props.onChange} />
+        {!isXlMode && activeSiteKey === "JV_DE" && <ShopwareSofortEditor key={props.draft.ean} ean={props.draft.ean} />}
         {!isXlMode ? (
           <ShopwareStageWorkbench key={`${activeSiteKey}:${props.draft.source_model}`} initialSite={activeSiteKey}
             original={{ article: props.draft.source_model, ean: props.draft.ean, name: productName,
