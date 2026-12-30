@@ -34,9 +34,11 @@ test("Create Product enables empty required fields in the shared OTTO form", () 
   visit(tree);
   assert.ok(panels.length > 0);
   for (const panel of panels) {
-    assert.ok(panel.attributes.properties.some(prop =>
-      ts.isJsxAttribute(prop) && prop.name.getText(tree) === "showMissingRequiredAttributes" && !prop.initializer,
-    ));
+    const flags = panel.attributes.properties.filter(prop =>
+      ts.isJsxAttribute(prop) && prop.name.getText(tree) === "showMissingRequiredAttributes",
+    );
+    assert.equal(flags.length, 1);
+    assert.equal(flags[0].initializer, undefined);
   }
 });
 
