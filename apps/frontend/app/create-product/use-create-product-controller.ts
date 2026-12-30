@@ -127,6 +127,7 @@ type UseCreateProductControllerInput = {
   sourceSite: CreateProductSourceSiteKind;
   mainEanFamily: MainEanFamily;
   preferredSourceSiteKey?: string;
+  suppressLegacyJvSource?: boolean;
 };
 
 type SourceCache = {
@@ -170,7 +171,7 @@ function sourceCacheKey(mainEan: string, sourceSite: CreateProductSourceSiteKind
 }
 
 export function useCreateProductController(input: UseCreateProductControllerInput) {
-  const { t, showToast, sourceSite, mainEanFamily, preferredSourceSiteKey = "" } = input;
+  const { t, showToast, sourceSite, mainEanFamily, preferredSourceSiteKey = "", suppressLegacyJvSource = false } = input;
   const searchParams = useSearchParams();
   function reportSubmissionError(error: unknown, fallback: string) {
     input.onFailure?.(error);
@@ -246,7 +247,7 @@ export function useCreateProductController(input: UseCreateProductControllerInpu
   const sourceKidParam = searchParams.get("kid") ?? "";
   const sourceKidId = Number.parseInt(sourceKidParam, 10);
   const activeMainEan = mainEanFamily === "jv"
-    ? kidContext?.mainEanJv.trim() || ""
+    ? (suppressLegacyJvSource ? "" : kidContext?.mainEanJv.trim() || "")
     : kidContext?.mainEanXl.trim() || "";
 
   const applySourceSnapshot = useCallback((snapshot: CreateProductJvSourceSnapshot, mainEan: string, site: CreateProductSourceSiteKind) => {
@@ -301,6 +302,9 @@ export function useCreateProductController(input: UseCreateProductControllerInpu
   }, []);
 
   const loadSourceByEan = useCallback(async (mainEan: string): Promise<CreateProductJvSourceSnapshot> => {
+    if (suppressLegacyJvSource && sourceSite === "JV") {
+      throw new Error("The new JV card does not load a legacy source.");
+    }
     const normalizedEan = mainEan.trim();
     if (!/^\d{13}$/.test(normalizedEan)) {
       throw new Error("EAN must contain exactly 13 digits.");
@@ -349,7 +353,7 @@ export function useCreateProductController(input: UseCreateProductControllerInpu
       setSourceSitesLoading(false);
       setSourceSnapshotLoading(false);
     }
-  }, [applySourceSnapshot, loadSourceSnapshot, preferredSourceSiteKey, showToast, sourceSite]);
+  }, [applySourceSnapshot, loadSourceSnapshot, preferredSourceSiteKey, showToast, sourceSite, suppressLegacyJvSource]);
 
   const selectSourceSite = useCallback((siteKey: string) => {
     setSelectedSourceSiteKey(siteKey);
@@ -491,7 +495,7 @@ export function useCreateProductController(input: UseCreateProductControllerInpu
   }, [kidContext?.mainEanJv, kidContext?.mainEanXl]);
 
   useEffect(() => {
-    const mainEanJv = kidContext?.mainEanJv.trim() || "";
+    const mainEanJv = suppressLegacyJvSource ? "" : kidContext?.mainEanJv.trim() || "";
     const mainEanXl = kidContext?.mainEanXl.trim() || "";
     const prefetchKey = `${mainEanJv}:${mainEanXl}`;
     if ((!mainEanJv && !mainEanXl) || prefetchedSourceFamiliesRef.current.has(prefetchKey)) {
@@ -622,7 +626,7 @@ export function useCreateProductController(input: UseCreateProductControllerInpu
     return () => {
       active = false;
     };
-  }, [kidContext?.mainEanJv, kidContext?.mainEanXl, loadSourceSnapshot]);
+  }, [kidContext?.mainEanJv, kidContext?.mainEanXl, loadSourceSnapshot, suppressLegacyJvSource]);
 
   useEffect(() => {
     const sourceSitesCacheKey = activeMainEan
